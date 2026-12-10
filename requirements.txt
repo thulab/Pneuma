@@ -1,0 +1,25 @@
+# Core benchmark/smoke environment. Python 3.10+.
+# For CUDA, install the matching torch wheel from pytorch.org first.
+# Foundation model dependencies are listed in README.md#foundation-models.
+
+# Install these two dependencies separately to build caches from a TsFile ZIP.
+# 1. OpenJDK 21 with java and javac on PATH. On Ubuntu or Ubuntu on WSL, run
+#    sudo apt-get install openjdk-21-jdk-headless
+# 2. Apache TsFile 2.1.0 reader JAR with dependencies. From the repository root, run
+#    mkdir -p data/iotdb-2.0.2-lib
+#    curl -fLo data/iotdb-2.0.2-lib/tsfile-2.1.0-jar-with-dependencies.jar https://repo.maven.apache.org/maven2/org/apache/tsfile/tsfile/2.1.0/tsfile-2.1.0-jar-with-dependencies.jar
+# Set IOTDB_LIB to the directory containing the JAR if you use another location.
+
+torch>=2.4,<3
+numpy>=1.26,<3
+scipy>=1.11,<2
+scikit-learn>=1.4,<2
+pandas>=2.1,<3
+matplotlib>=3.8,<4
+einops>=0.8,<0.9
+PyWavelets>=1.6,<2
+tqdm>=4.66,<5
+datasets>=2.21,<5
+huggingface_hub>=0.24,<1
+
+# Reformer additionally needs reformer-pytorch and local-attention.
