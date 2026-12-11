@@ -2,18 +2,16 @@ import os
 import numpy as np
 import pandas as pd
 import glob
-import re
 import torch
 from torch.utils.data import Dataset, DataLoader
 from sklearn.preprocessing import StandardScaler
 from utils.timefeatures import time_features
 from utils.qar_labels import CLASS_LABELS
+from data_provider.pneuma_files import pneuma_subset, qar_time_sort_key, qar_time_key_int
+from data_provider.pneuma_tsfile import read_pneuma, read_npz, select_channel
+from pathlib import Path
 from data_provider.m4 import M4Dataset, M4Meta
 from data_provider.uea import subsample, interpolate_missing, Normalizer
-try:
-    from sktime.datasets import load_from_tsfile_to_dataframe
-except ImportError:
-    load_from_tsfile_to_dataframe = None
 import warnings
 from utils.augmentation import run_augmentation_single
 from datasets import load_dataset
@@ -22,51 +20,6 @@ warnings.filterwarnings('ignore')
 
 HUGGINGFACE_REPO = "thuml/Time-Series-Library"
 
-
-def qar_time_sort_key(value):
-    """Chronological sort key from a sample ordinal or source date."""
-    text = str(value).replace('\\', '/')
-    base = os.path.basename(text)
-    sample = re.fullmatch(r'sample_(\d+)\.tsfile', base)
-    if sample:
-        return (0, (int(sample.group(1)),), base)
-    candidates = []
-
-    def add_candidate(year, month, day, hour=0, minute=0, second=0):
-        try:
-            year = int(year)
-            month = int(month)
-            day = int(day)
-            hour = int(hour)
-            minute = int(minute)
-            second = int(second)
-        except Exception:
-            return
-        if 2000 <= year <= 2099 and 1 <= month <= 12 and 1 <= day <= 31:
-            candidates.append((year, month, day, hour, minute, second))
-
-    for m in re.finditer(r'(20\d{2})[-_](\d{2})[-_](\d{2})[ T_](\d{2})[-_:](\d{2})[-_:](\d{2})', base):
-        add_candidate(*m.groups())
-    for m in re.finditer(r'(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})', base):
-        add_candidate(*m.groups())
-    for m in re.finditer(r'(20\d{2})[-_](\d{2})[-_](\d{2})', base):
-        add_candidate(*m.groups())
-    for m in re.finditer(r'(20\d{2})(\d{2})(\d{2})', base):
-        add_candidate(*m.groups())
-
-    if candidates:
-        return (0, min(candidates), base)
-    return (1, (9999, 12, 31, 23, 59, 59), base)
-
-
-def qar_time_key_int(value):
-    known, dt, _ = qar_time_sort_key(value)
-    if known:
-        return 99999999999999
-    if len(dt) == 1:
-        return dt[0]
-    y, mo, d, h, mi, s = dt
-    return int(f'{y:04d}{mo:02d}{d:02d}{h:02d}{mi:02d}{s:02d}')
 
 class Dataset_ETT_hour(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
@@ -836,11 +789,11 @@ class UEAloader(Dataset):
         return all_df, labels_df
 
     def load_single(self, filepath):
-        if load_from_tsfile_to_dataframe is None:
-            raise ImportError(
-                'sktime is required for UEA .ts datasets but is not needed for QAR datasets')
-        df, labels = load_from_tsfile_to_dataframe(filepath, return_separate_X_and_y=True,
-                                                             replace_missing_vals_with='NaN')
+        # UEA's text .ts format is separate from Apache's binary flight records.
+        from aeon.datasets import load_from_ts_file
+
+        series, labels = load_from_ts_file(filepath)
+        df = pd.DataFrame([[pd.Series(channel) for channel in sample] for sample in series])
         labels = pd.Series(labels, dtype="category")
         self.class_names = labels.cat.categories
         labels_df = pd.DataFrame(labels.cat.codes,
@@ -1166,6 +1119,33 @@ class QARFlightDataset(Dataset):
         return len(self.samples)
 
 
+def _pneuma_input(args, root_path, subset, forecast=False):
+    return read_pneuma(
+        root_path, subset,
+        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else None,
+        history=getattr(args, 'pneuma_history', 0) if forecast else 0,
+        channel=getattr(args, 'pneuma_channel', None) if forecast else None,
+        normal_history=getattr(args, 'pneuma_normal_history', False),
+        max_per_class=getattr(args, 'pneuma_max_per_class', 0),
+        selection=getattr(args, 'pneuma_selection', None),
+    )
+
+
+def _flight_input(args, root_path, data_path, forecast=False):
+    subset = pneuma_subset(args, root_path)
+    if subset:
+        return str(root_path), _pneuma_input(args, root_path, subset, forecast)
+    path = Path(root_path) / data_path
+    if not path.is_file():
+        path = Path(root_path) / 'qar_compact_shiftN80.npz'
+    if not path.is_file():
+        raise FileNotFoundError(f'No saved input at {path}. For raw TsFiles pass --pneuma_subset and --root_path.')
+    batch = read_npz(path)
+    if forecast:
+        batch = select_channel(batch, getattr(args, "pneuma_channel", None))
+    return str(path), batch
+
+
 class QARFlightDatasetShift(QARFlightDataset):
     """
     在 QARFlightDataset 基础上, 对 FLIGHT_PHASE 2->3 切换点(段A)施加可配置偏移量。
@@ -1190,16 +1170,20 @@ class QARFlightDatasetShift(QARFlightDataset):
         self.shift_a = self._parse_shift(shift_a)
         self._using_compact_cache = False
 
+        subset = pneuma_subset(args, root_path)
+        if subset and (not isinstance(self.shift_a, int) or self.shift_a not in (0, -80)):
+            raise ValueError('Pneuma TsFiles use the fixed phase anchors from the release. Use the default phase setting.')
         if isinstance(self.shift_a, int):
             shift_tag = 'N{}'.format(abs(self.shift_a)) if self.shift_a < 0 else 'P{}'.format(self.shift_a)
             cache_path = os.path.join(root_path, 'qar_compact_shift{}.npz'.format(shift_tag))
-            if os.path.isfile(cache_path):
-                cache = np.load(cache_path, allow_pickle=False)
-                cached_shift = int(cache['phase_a_shift'][0])
-                if cached_shift != self.shift_a:
-                    raise ValueError(
-                        'Compact QAR cache shift mismatch: requested {}, cache has {}'.format(
-                            self.shift_a, cached_shift))
+            if subset or os.path.isfile(cache_path):
+                if subset:
+                    cache_path = str(root_path)
+                    cache = _pneuma_input(args, root_path, subset)
+                else:
+                    cache = read_npz(cache_path)
+                    if int(cache['phase_a_shift'][0]) != self.shift_a:
+                        raise ValueError(f'Phase shift mismatch in {cache_path}: expected {self.shift_a}')
 
                 self.args = args
                 self.root_path = root_path
@@ -1212,11 +1196,11 @@ class QARFlightDatasetShift(QARFlightDataset):
                 self.max_seq_len = int(self._compact_x.shape[1])
                 self.feature_df = pd.DataFrame(columns=self.feature_cols)
 
-                if 'sources' in cache.files:
+                if 'sources' in cache:
                     self._compact_sources = cache['sources'].astype(str)
                 else:
                     self._compact_sources = np.asarray([str(i) for i in range(self._compact_labels.shape[0])])
-                if 'time_keys' in cache.files:
+                if 'time_keys' in cache:
                     self._compact_time_keys = cache['time_keys'].astype(np.int64, copy=False)
                 else:
                     self._compact_time_keys = np.asarray(
@@ -1243,11 +1227,11 @@ class QARFlightDatasetShift(QARFlightDataset):
                 if self.samples:
                     first_i = int(self.samples[0])
                     last_i = int(self.samples[-1])
-                    print('{} samples: {} (compact cache: {}, time_range={}..{})'.format(
+                    print('{} samples: {} (QAR input: {}, time_range={}..{})'.format(
                         self.flag, len(self.samples), cache_path,
                         int(self._compact_time_keys[first_i]), int(self._compact_time_keys[last_i])))
                 else:
-                    print('{} samples: 0 (compact cache: {})'.format(self.flag, cache_path))
+                    print('{} samples: 0 (QAR input: {})'.format(self.flag, cache_path))
                 return
 
         super().__init__(args, root_path, flag=flag)
@@ -1333,9 +1317,9 @@ class QARFlightDatasetShift(QARFlightDataset):
 
 class QARCompactAnomalyDataset(Dataset):
     """
-    One-class anomaly-detection adapter for QAR compact caches.
+    One-class anomaly-detection adapter for QAR flight windows.
 
-    The compact cache stores one flight/condition window per sample:
+    Each sample contains one flight's transition-aligned sequence:
         x:      (N, T, C)
         mask:   (N, T)
         labels: (N,), where 0 is normal and non-zero is abnormal/fault.
@@ -1369,24 +1353,18 @@ class QARCompactAnomalyDataset(Dataset):
                 'QARCompactAnomalyDataset flag must be train/val/threshold/test, got {}'.format(flag))
 
         data_path = getattr(args, 'data_path', 'qar_compact_shiftN80.npz')
-        cache_path = os.path.join(root_path, data_path)
-        if not os.path.isfile(cache_path):
-            cache_path = os.path.join(root_path, 'qar_compact_shiftN80.npz')
-        if not os.path.isfile(cache_path):
-            raise FileNotFoundError('QAR anomaly compact cache not found under {}'.format(root_path))
-
-        cache = np.load(cache_path, allow_pickle=False)
+        cache_path, cache = _flight_input(args, root_path, data_path, forecast=False)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        self._x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-        self._labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache.files else np.zeros(x.shape[0], dtype=np.int64)
-        if 'mask' in cache.files:
+        self._x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        self._labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
+        if 'mask' in cache:
             self._mask = np.asarray(cache['mask'], dtype=np.float32)
         else:
             self._mask = np.ones(x.shape[:2], dtype=np.float32)
 
-        if 'feature_cols' in cache.files:
+        if 'feature_cols' in cache:
             self.feature_cols = cache['feature_cols'].astype(str).tolist()
         else:
             self.feature_cols = ['var_{}'.format(i) for i in range(x.shape[2])]
@@ -1394,11 +1372,11 @@ class QARCompactAnomalyDataset(Dataset):
         self.max_seq_len = self.win_size
         self.class_names = list(CLASS_LABELS)
 
-        if 'sources' in cache.files:
+        if 'sources' in cache:
             self._sources = cache['sources'].astype(str)
         else:
             self._sources = np.asarray([str(i) for i in range(self._labels.shape[0])])
-        if 'time_keys' in cache.files:
+        if 'time_keys' in cache:
             self._time_keys = cache['time_keys'].astype(np.int64, copy=False)
         else:
             self._time_keys = np.asarray([qar_time_key_int(src) for src in self._sources], dtype=np.int64)
@@ -1442,13 +1420,17 @@ class QARCompactAnomalyDataset(Dataset):
 
         self.samples = np.asarray(selected, dtype=np.int64)
         if self.samples.size == 0:
-            raise ValueError('No QAR anomaly samples for flag={} in {}'.format(self.flag, cache_path))
+            raise ValueError(
+                f'Empty {self.flag} split for QAR anomaly detection in {cache_path}. '
+                f'Eligible flights before splitting: {len(normal_indices)} normal, {len(fault_indices)} warning. '
+                'One-class training requires eligible normal flights.'
+            )
 
         selected_labels = (self._labels[self.samples] != 0).astype(np.int64)
         counts = np.bincount(selected_labels, minlength=2)
         first_i = int(self.samples[0])
         last_i = int(self.samples[-1])
-        print('{} samples: {} (QAR anomaly cache: {}, x_shape={}, seq_len={}, normal/fault={}, time_range={}..{})'.format(
+        print('{} samples: {} (QAR anomaly input: {}, x_shape={}, seq_len={}, normal/fault={}, time_range={}..{})'.format(
             self.flag,
             int(self.samples.size),
             cache_path,
@@ -1484,9 +1466,9 @@ class QARCompactAnomalyDataset(Dataset):
 
 class QARCompactForecastDataset(Dataset):
     """
-    Forecasting adapter for QAR compact caches.
+    Forecasting adapter for QAR flight windows.
 
-    The classification pipeline stores each flight/window as one compact tensor:
+    The reader returns one transition window per sample, optionally with flight history:
         x:    (N, T, C)
         mask: (N, T)
 
@@ -1521,25 +1503,19 @@ class QARCompactForecastDataset(Dataset):
         if self.flag not in ('train', 'val', 'test'):
             raise ValueError('QARCompactForecastDataset flag must be train/val/test, got {}'.format(flag))
 
-        cache_path = os.path.join(root_path, data_path)
-        if not os.path.isfile(cache_path):
-            cache_path = os.path.join(root_path, 'qar_compact_shiftN80.npz')
-        if not os.path.isfile(cache_path):
-            raise FileNotFoundError('QAR compact forecast cache not found under {}'.format(root_path))
-
-        cache = np.load(cache_path, allow_pickle=False)
+        cache_path, cache = _flight_input(args, root_path, data_path, forecast=True)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
 
-        labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache.files else np.zeros(x.shape[0], dtype=np.int64)
-        if 'mask' in cache.files:
+        labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
+        if 'mask' in cache:
             mask = np.asarray(cache['mask'], dtype=np.float32)
         else:
             mask = np.ones(x.shape[:2], dtype=np.float32)
 
-        if 'feature_cols' in cache.files:
+        if 'feature_cols' in cache:
             self.feature_cols = cache['feature_cols'].astype(str).tolist()
         else:
             self.feature_cols = ['var_{}'.format(i) for i in range(x.shape[2])]
@@ -1559,11 +1535,11 @@ class QARCompactForecastDataset(Dataset):
         self.feature_df = pd.DataFrame(columns=self.feature_cols)
         self.class_names = [name for name, label in CLASS_LABELS.items() if label in np.unique(labels)]
 
-        if 'sources' in cache.files:
+        if 'sources' in cache:
             self._sources = cache['sources'].astype(str)
         else:
             self._sources = np.asarray([str(i) for i in range(labels.shape[0])])
-        if 'time_keys' in cache.files:
+        if 'time_keys' in cache:
             self._time_keys = cache['time_keys'].astype(np.int64, copy=False)
         else:
             self._time_keys = np.asarray([qar_time_key_int(src) for src in self._sources], dtype=np.int64)
@@ -1593,10 +1569,10 @@ class QARCompactForecastDataset(Dataset):
         # Relative ordering is still available through the model's positional embedding.
         self._stamp = np.zeros((self.max_seq_len, 4), dtype=np.float32)
 
-        zero_rate = float((np.abs(x[self.samples]).sum(axis=(1, 2)) == 0).mean())
+        zero_rate = sum(not np.any(x[i]) for i in self.samples) / len(self.samples)
         first_i = int(self.samples[0])
         last_i = int(self.samples[-1])
-        print('{} samples: {} (QAR forecast cache: {}, x_shape={}, zero_window_rate={:.6f}, time_range={}..{})'.format(
+        print('{} samples: {} (QAR forecast input: {}, x_shape={}, zero_window_rate={:.6f}, time_range={}..{})'.format(
             self.flag, len(self.samples), cache_path, tuple(x.shape), zero_rate,
             int(self._time_keys[first_i]), int(self._time_keys[last_i])))
 
@@ -1624,10 +1600,9 @@ class QARCompactForecastDataset(Dataset):
 
 class QARForecastAnomalyDataset(Dataset):
     """
-    Forecast-error anomaly adapter for QAR compact caches.
+    Forecast-error anomaly adapter for QAR flight windows.
 
-    The compact cache is expected to contain one sample per flight/condition
-    window:
+    Each sample contains one flight/condition window:
 
         x:      (N, T, C)
         mask:   (N, T)
@@ -1675,30 +1650,24 @@ class QARForecastAnomalyDataset(Dataset):
         self.timeenc = timeenc
         self.freq = freq
 
-        cache_path = os.path.join(root_path, data_path)
-        if not os.path.isfile(cache_path):
-            cache_path = os.path.join(root_path, 'qar_compact_shiftN80.npz')
-        if not os.path.isfile(cache_path):
-            raise FileNotFoundError('QAR forecast anomaly compact cache not found under {}'.format(root_path))
-
-        cache = np.load(cache_path, allow_pickle=False)
+        cache_path, cache = _flight_input(args, root_path, data_path, forecast=True)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-        labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache.files else np.zeros(x.shape[0], dtype=np.int64)
-        mask = np.asarray(cache['mask'], dtype=np.float32) if 'mask' in cache.files else np.ones(x.shape[:2], dtype=np.float32)
+        x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
+        mask = np.asarray(cache['mask'], dtype=np.float32) if 'mask' in cache else np.ones(x.shape[:2], dtype=np.float32)
 
-        if 'feature_cols' in cache.files:
+        if 'feature_cols' in cache:
             self.feature_cols = cache['feature_cols'].astype(str).tolist()
         else:
             self.feature_cols = ['var_{}'.format(i) for i in range(x.shape[2])]
 
-        if 'sources' in cache.files:
+        if 'sources' in cache:
             sources = cache['sources'].astype(str)
         else:
             sources = np.asarray([str(i) for i in range(labels.shape[0])])
-        if 'time_keys' in cache.files:
+        if 'time_keys' in cache:
             time_keys = cache['time_keys'].astype(np.int64, copy=False)
         else:
             time_keys = np.asarray([qar_time_key_int(src) for src in sources], dtype=np.int64)
@@ -1764,7 +1733,7 @@ class QARForecastAnomalyDataset(Dataset):
         counts = np.bincount(selected_labels, minlength=2)
         first_i = int(self.samples[0])
         last_i = int(self.samples[-1])
-        print('{} samples: {} (QAR forecast anomaly cache: {}, x_shape={}, labels={}, time_range={}..{})'.format(
+        print('{} samples: {} (QAR forecast anomaly input: {}, x_shape={}, labels={}, time_range={}..{})'.format(
             self.flag,
             len(self.samples),
             cache_path,

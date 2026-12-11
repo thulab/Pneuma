@@ -25,6 +25,8 @@ from pathlib import Path
 import numpy as np
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 TASK_CHOICES = ("forecast", "classification", "anomaly")
 
 
@@ -32,9 +34,16 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def feature_count(cache_path: Path) -> int:
-    cache = np.load(cache_path, allow_pickle=False)
-    return int(cache["x"].shape[2])
+def input_options(args, saved_dir, forecast=False):
+    if args.raw_root is not None:
+        from data_provider.pneuma_tsfile import feature_names
+        options = ["--root_path", str(args.raw_root), "--pneuma_subset", args.subset,
+                   "--pneuma_max_per_class", str(args.max_per_class)]
+        if forecast:
+            options += ["--pneuma_anchor", "predict_2_3", "--pneuma_history", "5"]
+        return len(feature_names(args.subset)), options
+    with np.load(saved_dir / "qar_compact_shiftN80.npz", allow_pickle=False) as cache:
+        return cache["x"].shape[2], ["--root_path", str(saved_dir), "--data_path", "qar_compact_shiftN80.npz"]
 
 
 def run_logged(command: list[str], cwd: Path, log_path: Path, env: dict[str, str]) -> int:
@@ -74,7 +83,7 @@ def common_model_args(args: argparse.Namespace, enc_in: int) -> list[str]:
 
 def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
     cache_root = args.data_root / "context60" / "hist5" / "predict_2_3" / "demo"
-    enc_in = feature_count(cache_root / "qar_compact_shiftN80.npz")
+    enc_in, options = input_options(args, cache_root, forecast=True)
     command = [
         args.python,
         "-u",
@@ -83,8 +92,7 @@ def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
         "--is_training", "1",
         "--model_id", "qar_context60_demo_forecast",
         "--data", "QAR_forecast",
-        "--root_path", str(cache_root),
-        "--data_path", "qar_compact_shiftN80.npz",
+        *options,
         "--features", "M",
         "--target", "bleed_air_pressure",
         "--freq", "h",
@@ -98,7 +106,7 @@ def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
 
 def classification_command(args: argparse.Namespace) -> tuple[str, list[str]]:
     cache_root = args.data_root / "classification" / "demo"
-    enc_in = feature_count(cache_root / "qar_compact_shiftN80.npz")
+    enc_in, options = input_options(args, cache_root)
     command = [
         args.python,
         "-u",
@@ -107,7 +115,7 @@ def classification_command(args: argparse.Namespace) -> tuple[str, list[str]]:
         "--is_training", "1",
         "--model_id", "qar_context60_demo_classification",
         "--data", "QAR_shift",
-        "--root_path", str(cache_root),
+        *options,
         "--phase_a_shift", "-80",
         "--seq_len", "80",
         "--class_weight", "balanced",
@@ -120,7 +128,7 @@ def classification_command(args: argparse.Namespace) -> tuple[str, list[str]]:
 
 def anomaly_command(args: argparse.Namespace) -> tuple[str, list[str]]:
     cache_root = args.data_root / "classification" / "demo"
-    enc_in = feature_count(cache_root / "qar_compact_shiftN80.npz")
+    enc_in, options = input_options(args, cache_root)
     command = [
         args.python,
         "-u",
@@ -129,8 +137,7 @@ def anomaly_command(args: argparse.Namespace) -> tuple[str, list[str]]:
         "--is_training", "1",
         "--model_id", "qar_context60_demo_anomaly",
         "--data", "QAR_anomaly",
-        "--root_path", str(cache_root),
-        "--data_path", "qar_compact_shiftN80.npz",
+        *options,
         "--features", "M",
         "--seq_len", "80",
         "--pred_len", "0",
@@ -161,6 +168,9 @@ def ensure_data(args: argparse.Namespace, root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--raw-root", type=Path, help="Real TsFile directory or ZIP")
+    parser.add_argument("--subset", default="320-DIFF")
+    parser.add_argument("--max-per-class", type=int, default=12)
     parser.add_argument("--data-root", type=Path, default=Path("examples/qar_context60/data"))
     parser.add_argument("--output", type=Path, default=Path("examples/qar_context60/outputs/tslib_smoke"))
     parser.add_argument("--tasks", nargs="+", choices=TASK_CHOICES, default=list(TASK_CHOICES))
@@ -176,7 +186,10 @@ def main() -> None:
     if not args.output.is_absolute():
         args.output = root / args.output
     args.output.mkdir(parents=True, exist_ok=True)
-    ensure_data(args, root)
+    if args.raw_root is None:
+        ensure_data(args, root)
+    else:
+        args.raw_root = args.raw_root.resolve()
 
     builders = {
         "forecast": forecast_command,
@@ -197,7 +210,7 @@ def main() -> None:
 
     summary = {
         "python": args.python,
-        "data_root": args.data_root.as_posix(),
+        "data_root": (args.raw_root or args.data_root).as_posix(),
         "output": args.output.as_posix(),
         "tasks": rows,
     }

@@ -27,7 +27,9 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from common import per_class_chronological_split
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_tsfile import experiment_input
+from scripts.reviewer_baselines.common import per_class_chronological_split
 
 
 class QARCSDIDataset(Dataset):
@@ -63,20 +65,20 @@ def set_seed(seed: int) -> None:
     torch.backends.cudnn.benchmark = False
 
 
-def load_cache(path: Path) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    cache = np.load(path, allow_pickle=False)
+def load_cache(path: Path, dataset: str, anchor: str) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    cache = experiment_input(path, dataset, anchor=anchor)
     x = np.asarray(cache["x"], dtype=np.float32)
     if x.ndim != 3 or x.shape[1] < 80:
         raise ValueError(f"Expected x=(N,T>=80,C), got {x.shape} in {path}")
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     labels = (
         np.asarray(cache["labels"], dtype=np.int64)
-        if "labels" in cache.files
+        if "labels" in cache
         else np.zeros(x.shape[0], dtype=np.int64)
     )
     mask = (
         np.asarray(cache["mask"], dtype=np.float32)
-        if "mask" in cache.files
+        if "mask" in cache
         else np.ones(x.shape[:2], dtype=np.float32)
     )
     if mask.ndim == 3:
@@ -85,12 +87,12 @@ def load_cache(path: Path) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray
         raise ValueError(f"mask shape {mask.shape} does not match x {x.shape}")
     sources = (
         np.asarray(cache["sources"]).astype(str)
-        if "sources" in cache.files
+        if "sources" in cache
         else np.arange(x.shape[0]).astype(str)
     )
     time_keys = (
         np.asarray(cache["time_keys"], dtype=np.int64)
-        if "time_keys" in cache.files
+        if "time_keys" in cache
         else np.arange(x.shape[0], dtype=np.int64)
     )
     valid_indices = np.flatnonzero(mask[:, :80].sum(axis=1) >= 80)
@@ -157,7 +159,7 @@ def evaluate(model, loader, n_samples: int) -> tuple[dict[str, float], np.ndarra
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--raw-root", "--cache", type=Path, required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--anchor", required=True)
     parser.add_argument("--csdi-root", type=Path, required=True)
@@ -184,7 +186,7 @@ def main() -> None:
 
     set_seed(args.seed)
     device = torch.device(args.device)
-    x, mask, splits = load_cache(args.cache)
+    x, mask, splits = load_cache(args.raw_root, args.dataset, args.anchor)
     loaders = {
         name: DataLoader(
             QARCSDIDataset(x, mask, indices),
@@ -257,7 +259,7 @@ def main() -> None:
             "anchor": args.anchor,
             "seed": args.seed,
             "protocol": "Table3_fullshot_60to20_legacy_per_class_chrono",
-            "cache": str(args.cache),
+            "cache": str(args.raw_root),
             "cache_shape": list(map(int, x.shape)),
             "train_samples": int(splits["train"].size),
             "validation_samples": int(splits["validation"].size),

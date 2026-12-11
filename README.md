@@ -40,13 +40,13 @@ Download the dataset from Hugging Face to `data/pneuma/`. Each flight is stored 
 data/pneuma/<subset>/<label>/<sample>.tsfile
 ```
 
-Directories `normal` and `fault_warning` contain normal and fault-warning flights, respectively. The preprocessing scripts read the TsFile directories directly.
+Directories `normal` and `fault_warning` contain normal and fault-warning flights, respectively. Each `.tsfile` contains one flight in the binary Apache TsFile format used by IoTDB. The data loaders open either this directory layout or its ZIP archive directly with the [Apache TsFile Python reader](https://tsfile.apache.org/UserGuide/latest/QuickStart/InterfaceDefinition/InterfaceDefinition-Python.html).
 
 Files are named `sample_000001.tsfile`, with six-digit IDs assigned in chronological order within each subset.
 
 ## 💻 Installation
 
-We use Python 3.10 and JDK 21 on Linux or WSL. Clone the repository and install the Python dependencies:
+Use Python 3.10 or later on Linux or WSL. Clone the repository and install the Python dependencies:
 
 ```bash
 git clone https://github.com/thulab/Pneuma.git
@@ -57,14 +57,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Install the Apache TsFile reader and ensure that `java` and `javac` are on `PATH`:
-
-```bash
-mkdir -p data/iotdb-2.0.2-lib
-curl -fL \
-  https://repo.maven.apache.org/maven2/org/apache/tsfile/tsfile/2.1.0/tsfile-2.1.0-jar-with-dependencies.jar \
-  -o data/iotdb-2.0.2-lib/tsfile-2.1.0-jar-with-dependencies.jar
-```
+The requirements install the native `tsfile==2.5.0` Python package. The benchmark reads binary TsFile data in-process and builds model windows in memory.
 
 For CUDA, install the matching PyTorch wheel before installing `requirements.txt`.
 
@@ -76,7 +69,7 @@ After installation, run the following command from the repository root to try al
 bash scripts/reproduce/run_quickstart_smoke.sh
 ```
 
-This prepares a small subset of `320-DIFF` and runs forecasting, classification, and anomaly detection. Use `RAW_ROOT=/path/to/data` to select a different dataset location.
+This reads up to 12 normal and 12 fault-warning flights from `320-DIFF` and runs one epoch per task. Set `RAW_ROOT=/path/to/Pneuma` for extracted data or `ZIP_PATH=/path/to/Pneuma.zip` for a ZIP. When `DATASETS` includes `787-CAC`, the quickstart reads up to 96 flights per class so the normal training split includes flights with complete phase windows. Set `MAX_PER_CLASS` to choose a different limit. The full experiment launchers use all eligible flights by default.
 
 For a quick example using the included synthetic data:
 
@@ -86,13 +79,12 @@ python examples/qar_context60/run_tslib_smoke.py --tasks forecast classification
 
 ## 📈 Evaluation
 
-To run the benchmark experiments, first prepare the data:
+Set the location of the downloaded data once. Choose either an extracted directory or its ZIP archive.
 
 ```bash
-export DATA_ROOT="$PWD/data/full"
-RAW_ROOT="$PWD/data/pneuma" \
-IOTDB_LIB="$PWD/data/iotdb-2.0.2-lib" \
-  bash scripts/reproduce/prepare_current_caches.sh
+export RAW_ROOT="$PWD/data/pneuma"
+# For a ZIP archive, use the following setting:
+# export ZIP_PATH="/path/to/Pneuma.zip"
 ```
 
 The examples below use `320-DIFF`. Set `DATASETS` and `MODELS` to select other datasets and models, or omit `DATASETS` to evaluate all nine datasets.
@@ -114,15 +106,24 @@ For foundation model evaluation, install the corresponding package and set the c
 
 | Model | Package | Checkpoint variable |
 | --- | --- | --- |
-| Chronos2 | Chronos with `Chronos2Pipeline` | `CHRONOS2_MODEL_PATH` |
+| Chronos2 | `chronos-forecasting==2.0.0` with `transformers==4.52.1` | `CHRONOS2_MODEL_PATH` |
 | TiRex2 | `tirex-2` | `TIREX2_MODEL_PATH` |
-| TimesFM | TimesFM 2.5 | `TIMESFM_MODEL_PATH` |
+| TimesFM | `timesfm==2.0.2` (2.5 model) | `TIMESFM_MODEL_PATH` |
 | Toto | `toto-models` | `TOTO2_MODEL_PATH` |
 | Moirai | Uni2TS with the matching model support | `MOIRAI_MODEL_PATH` |
 
 ```bash
 DATASETS=320-DIFF MODELS=Chronos2 CHRONOS2_MODEL_PATH=/path/to/checkpoint \
   bash scripts/reproduce/run_current_main_forecast.sh
+```
+
+The four forecast anchors are `predict_2_3`, `predict_4_5`, `predict_5_6`, and `predict_8_9`. Full-shot models use 60 current-flight points to forecast 20. Foundation models prepend five chronological 80-point flights for a 460-point input. The released forecasting protocol standardizes each 80-point segment before the context/target split. The default foundation histories and targets use normal flights.
+
+```bash
+DATASETS=320-DIFF MODELS=Chronos2 HISTORY_COUNTS="2 3 5 8 12" \
+  bash scripts/reproduce/run_current_hist_analysis.sh
+DATASETS=320-DIFF MODELS=Chronos2 TARGETS="0 1" \
+  bash scripts/reproduce/run_current_unimulti.sh
 ```
 
 ### Classification
@@ -137,6 +138,23 @@ DATASETS=320-DIFF MODELS=DLinear \
 ```bash
 DATASETS=320-DIFF MODELS=AnomalyTransformer \
   bash scripts/reproduce/run_current_anomaly.sh
+```
+
+### Additional experiments
+
+The ROCKET and aeon classifiers, reviewer baselines, and both Moirai LoRA runners accept `--raw-root /path/to/Pneuma` or `--raw-root /path/to/Pneuma.zip`. Install the model-specific dependencies for the experiment you select. The causal LoRA runner fits channel statistics on training contexts. Supply `--aligned-index-root` to reuse saved split indices.
+
+Annotation-window tools in `tools/analysis/` write flight selection CSVs. Pass `PNEUMA_SELECTION=/path/to/W30` to the classification or anomaly launcher. For public numbered flights, provide the maintenance-event mapping to the selection tool.
+
+For HIVE-COTE2 comparisons, pass `--contract-minutes 0` to use a fixed amount of training work. A wall-clock budget can fit a different ensemble on successive runs.
+
+### Checking input equivalence
+
+Run `python -m unittest discover -s tests` to test file discovery, native table and tree queries, window selection and the task protocols. To compare with previously prepared arrays for the same flights and settings, run:
+
+```bash
+python tests/compare_tsfile_reference.py \
+  --raw-root /path/to/Pneuma.zip --reference-root /path/to/compact
 ```
 
 ## ⚖️ License

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DATA_ROOT="${DATA_ROOT:-data}"
-CONTEXT60_ROOT="${CONTEXT60_ROOT:-${DATA_ROOT}/compact/context60}"
 DATASETS="${DATASETS:-320-DIFF 320-HPV 320-PRV 320-WEAV 320-LOW 321-DIFF 321-WEAV 787-CAC 777-PRSOV}"
 ANCHORS="${ANCHORS:-predict_2_3 predict_4_5 predict_5_6 predict_8_9}"
 HISTORY_COUNTS="${HISTORY_COUNTS:-2 3 5 8 12}"
@@ -13,7 +11,7 @@ for hist in ${HISTORY_COUNTS}; do
   seq_len=$((hist * 80 + 60))
   for anchor in ${ANCHORS}; do
     echo "[hist] hist=${hist} anchor=${anchor} seq_len=${seq_len} models=${MODELS}"
-    COMPACT_ROOT="${CONTEXT60_ROOT}/hist${hist}/${anchor}" \
+    ANCHOR="${anchor}" HISTORY_COUNT="${hist}" \
     DATASETS="${DATASETS}" \
     MODELS="${MODELS}" \
     RUN_TAG="${RUN_TAG_PREFIX}_hist${hist}_${anchor}_$(date +%Y%m%d_%H%M%S)" \

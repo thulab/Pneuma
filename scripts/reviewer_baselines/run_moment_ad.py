@@ -25,9 +25,9 @@ PROJECT_ROOT = SCRIPT_DIR.parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from data_provider.pneuma_tsfile import experiment_input
 from scripts.reviewer_baselines.common import (  # noqa: E402
     DATASETS,
-    cache_path,
     parse_list,
     per_class_chronological_split,
     precision_at_recall_floor,
@@ -86,7 +86,7 @@ def score_flights(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cache-root", type=Path, required=True)
+    parser.add_argument("--raw-root", "--cache-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", default="AutonLab/MOMENT-1-large")
@@ -120,25 +120,25 @@ def main() -> None:
     rows = []
     for dataset in parse_list(args.datasets):
         dataset_started = time.time()
-        path = cache_path(args.cache_root, dataset)
-        with np.load(path, allow_pickle=False) as archive:
-            x = np.asarray(archive["x"], dtype=np.float32)
-            labels = np.asarray(archive["labels"], dtype=np.int64)
-            mask = (
-                np.asarray(archive["mask"], dtype=np.float32)
-                if "mask" in archive.files
-                else np.ones(x.shape[:2], dtype=np.float32)
-            )
-            sources = (
-                np.asarray(archive["sources"]).astype(str)
-                if "sources" in archive.files
-                else np.arange(labels.size).astype(str)
-            )
-            time_keys = (
-                np.asarray(archive["time_keys"], dtype=np.int64)
-                if "time_keys" in archive.files
-                else np.arange(labels.size, dtype=np.int64)
-            )
+        path = args.raw_root
+        archive = experiment_input(path, dataset)
+        x = np.asarray(archive["x"], dtype=np.float32)
+        labels = np.asarray(archive["labels"], dtype=np.int64)
+        mask = (
+            np.asarray(archive["mask"], dtype=np.float32)
+            if "mask" in archive
+            else np.ones(x.shape[:2], dtype=np.float32)
+        )
+        sources = (
+            np.asarray(archive["sources"]).astype(str)
+            if "sources" in archive
+            else np.arange(labels.size).astype(str)
+        )
+        time_keys = (
+            np.asarray(archive["time_keys"], dtype=np.int64)
+            if "time_keys" in archive
+            else np.arange(labels.size, dtype=np.int64)
+        )
         split = per_class_chronological_split(labels, time_keys, sources)
         test = split["test"]
         y_test = (labels[test] != 0).astype(np.int8)

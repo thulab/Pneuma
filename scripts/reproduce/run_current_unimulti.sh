@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PYTHON="${PYTHON:-python}"
-DATA_ROOT="${DATA_ROOT:-data}"
-CONTEXT60_ROOT="${CONTEXT60_ROOT:-${DATA_ROOT}/compact/context60}"
-UNIVARIATE_ROOT="${UNIVARIATE_ROOT:-${DATA_ROOT}/compact/context60_univariate}"
 DATASETS="${DATASETS:-320-DIFF 320-HPV 320-PRV 320-WEAV 320-LOW 321-DIFF 321-WEAV 787-CAC 777-PRSOV}"
 ANCHORS="${ANCHORS:-predict_2_3 predict_4_5 predict_5_6 predict_8_9}"
 MODELS="${MODELS:-Chronos2 TiRex2 Toto}"
@@ -13,7 +9,7 @@ RUN_TAG_PREFIX="${RUN_TAG_PREFIX:-qar_context60_unimulti}"
 
 for anchor in ${ANCHORS}; do
   echo "[multivariate direct] anchor=${anchor}"
-  COMPACT_ROOT="${CONTEXT60_ROOT}/hist5/${anchor}" \
+  ANCHOR="${anchor}" HISTORY_COUNT="5" \
   DATASETS="${DATASETS}" \
   MODELS="${MODELS}" \
   RUN_TAG="${RUN_TAG_PREFIX}_multivar_hist5_${anchor}_$(date +%Y%m%d_%H%M%S)" \
@@ -21,16 +17,8 @@ for anchor in ${ANCHORS}; do
   bash scripts/long_term_forecast/run_QAR_tsfile_zero_shot_forecast_shiftN80.sh
 
   for target in ${TARGETS}; do
-    uni_root="${UNIVARIATE_ROOT}/hist5/${anchor}/target_${target}"
-    echo "[univariate compact] anchor=${anchor} target=${target} -> ${uni_root}"
-    "${PYTHON}" tools/prepare/project_qar_compact_univariate.py \
-      --base_root "${CONTEXT60_ROOT}/hist5/${anchor}" \
-      --output_root "${uni_root}" \
-      --target "${target}" \
-      --datasets "${DATASETS}"
-
-    echo "[univariate run] anchor=${anchor} target=${target}"
-    COMPACT_ROOT="${uni_root}" \
+    echo "[univariate] anchor=${anchor} target=${target}"
+    TARGET_CHANNEL="${target}" HISTORY_COUNT=5 ANCHOR="${anchor}" \
     DATASETS="${DATASETS}" \
     MODELS="${MODELS}" \
     RUN_TAG="${RUN_TAG_PREFIX}_univar_hist5_${anchor}_target${target}_$(date +%Y%m%d_%H%M%S)" \

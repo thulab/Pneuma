@@ -9,13 +9,15 @@ Example:
 
 import argparse
 import csv
-import hashlib
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
-import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_tsfile import experiment_input
+from data_provider.data_loader import QARFlightDataset
 
 
 MODEL_ORDER = ['Transformer', 'TimesNet', 'PatchTST', 'DLinear', 'iTransformer']
@@ -180,54 +182,21 @@ def write_csv(path, rows, fieldnames):
         writer.writerows(rows)
 
 
-def build_cache_manifest(root, datasets, compact_root='data/compact/classification'):
+def build_cache_manifest(root, datasets, compact_root='data/pneuma'):
+    source = root / compact_root
     rows = []
     for dataset in sorted(datasets, key=dataset_sort_key):
-        cache = root / compact_root / dataset / 'qar_compact_shiftN80.npz'
-        if not cache.exists():
-            rows.append({
-                'dataset': dataset,
-                'samples': '',
-                'train_samples': '',
-                'val_samples': '',
-                'test_samples': '',
-                'class0': '',
-                'class1': '',
-                'cache_file': str(cache.relative_to(root)),
-                'sha256': '',
-            })
-            continue
-        data = np.load(cache, allow_pickle=False)
-        labels = data['labels']
-        class0 = int((labels == 0).sum())
-        class1 = int((labels == 1).sum())
-        def split_bounds(n):
-            if n <= 0:
-                return 0, 0
-            if n == 1:
-                return 0, 0
-            if n == 2:
-                return 1, 1
-            train_end = max(1, min(int(n * 0.7), n - 2))
-            val_end = max(train_end + 1, min(int(n * 0.8), n - 1))
-            return train_end, val_end
-
-        train0, val_end0 = split_bounds(class0)
-        train1, val_end1 = split_bounds(class1)
-        train = train0 + train1
-        val = (val_end0 - train0) + (val_end1 - train1)
-        test = int(labels.shape[0]) - train - val
-        rows.append({
-            'dataset': dataset,
-            'samples': int(labels.shape[0]),
-            'train_samples': train,
-            'val_samples': val,
-            'test_samples': test,
-            'class0': class0,
-            'class1': class1,
-            'cache_file': str(cache.relative_to(root)),
-            'sha256': hashlib.sha256(cache.read_bytes()).hexdigest(),
-        })
+        row = dict(dataset=dataset, samples='', train_samples='', val_samples='', test_samples='',
+                   class0='', class1='', input_root=str(source))
+        if source.exists():
+            labels = experiment_input(source, dataset)['labels']
+            n0, n1 = (int((labels == k).sum()) for k in (0, 1))
+            train0, end0 = QARFlightDataset._split_bounds_keep_test(n0)
+            train1, end1 = QARFlightDataset._split_bounds_keep_test(n1)
+            train, end = train0 + train1, end0 + end1
+            row.update(samples=len(labels), train_samples=train, val_samples=end-train,
+                       test_samples=len(labels)-end, class0=n0, class1=n1)
+        rows.append(row)
     return rows
 
 
@@ -266,11 +235,11 @@ def copy_artifacts(root, output_dir, metrics, copy_code_snapshot=False):
 
     code_files = [
         '.gitattributes', '.gitignore', 'run.py',
-        'tools/prepare/prepare_tsfile_compact_custom_conditions.py',
+        'data_provider/pneuma_tsfile.py',
         'tools/collect/collect_qar_metrics_tables.py',
         'data_provider/data_loader.py', 'data_provider/m4.py', 'data_provider/data_factory.py',
         'layers/SelfAttention_Family.py', 'exp/exp_classification.py',
-        'tools/tsfile/TsFileWindowDumper.java',
+        'data_provider/pneuma_files.py',
         'scripts/classification/run_QAR_tsfile_shiftN80.sh',
         'scripts/reproduce/run_current_classification.sh',
     ]
@@ -282,7 +251,7 @@ def copy_artifacts(root, output_dir, metrics, copy_code_snapshot=False):
             shutil.copy2(src, dst)
 
 
-def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, compact_root='data/compact/classification'):
+def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, compact_root='data/pneuma'):
     datasets = sorted({row['dataset'] for row in metrics}, key=dataset_sort_key)
     lines = []
     lines.append('# QAR shiftN80 all-dataset classification tables')
@@ -292,7 +261,7 @@ def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, comp
         lines.append('- Remote project: `{}`'.format(remote_project))
     lines.append('- Models: {}'.format(', '.join(MODEL_ORDER)))
     lines.append('- Metrics columns: `acc` is kept as an alias of `accuracy`, followed by `macro_f1`, `weighted_f1`, and binary `TN/FP/FN/TP`.')
-    lines.append('- Compact cache root: `{}`.'.format(compact_root))
+    lines.append('- Input root: `{}`.'.format(compact_root))
     lines.append('- Training setup: `phase_a_shift=-80`, up to `train_epochs=50`, model-specific batch sizes; QAR classification uses deterministic per-class `70/10/20` TRAIN/VAL/TEST split, class weighting, and early stopping on validation `macro_f1`.')
     lines.append('- TEST is evaluated once only after loading the best validation checkpoint; it is not read or logged during training.')
     lines.append('')
@@ -356,7 +325,7 @@ def main():
     parser.add_argument('--run_tags', nargs='+', required=True)
     parser.add_argument('--output_dir', required=True)
     parser.add_argument('--remote_project', default='')
-    parser.add_argument('--compact_root', default='data/compact/classification')
+    parser.add_argument('--raw-root', '--compact_root', dest='compact_root', default='data/pneuma')
     parser.add_argument('--copy_code_snapshot', action='store_true',
                         help='Opt in to copying a code/ snapshot into the result artifact.')
     parser.add_argument('--force', action='store_true')

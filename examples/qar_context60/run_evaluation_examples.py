@@ -14,6 +14,8 @@ import csv
 import json
 import math
 import shutil
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -21,30 +23,49 @@ import numpy as np
 
 
 ANCHORS = ["predict_2_3", "predict_4_5", "predict_5_6", "predict_8_9"]
-DATASET = "demo"
-DATASET_LABEL = "DEMO-QAR"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_tsfile import read_npz, read_pneuma
+
+
+@dataclass
+class ExampleData:
+    root: Path
+    subset: str = "demo"
+    max_per_class: int = 0
+
+    @property
+    def label(self):
+        return "DEMO-QAR" if self.subset == "demo" else self.subset
+
+    def read(self, anchor=None, history=0):
+        if self.subset != "demo":
+            return read_pneuma(self.root, self.subset, anchor=anchor, history=history,
+                               max_per_class=self.max_per_class)
+        folder = self.root / "classification" if anchor is None else self.root / "context60" / f"hist{history}" / anchor
+        return read_npz(folder / "demo" / "qar_compact_shiftN80.npz")
+
 MAIN_MODELS = ["NaiveLast", "LinearDrift"]
 UNI_MULTI_MODELS = ["NaiveLast", "CoupledNaive"]
 
 
-def read_int(cache: np.lib.npyio.NpzFile, name: str, default: int) -> int:
-    if name not in cache.files:
+def read_int(cache: dict, name: str, default: int) -> int:
+    if name not in cache:
         return default
     value = np.asarray(cache[name]).reshape(-1)
     return int(value[0])
 
 
-def load_forecast_cache(path: Path) -> tuple[np.ndarray, np.ndarray, int, int]:
-    cache = np.load(path, allow_pickle=False)
+def load_forecast_cache(data: ExampleData, anchor: str, history: int) -> tuple[np.ndarray, np.ndarray, int, int]:
+    cache = data.read(anchor, history)
     x = np.asarray(cache["x"], dtype=np.float64)
-    mask = np.asarray(cache["mask"], dtype=np.float64) if "mask" in cache.files else np.ones(x.shape[:2])
+    mask = np.asarray(cache["mask"], dtype=np.float64) if "mask" in cache else np.ones(x.shape[:2])
     seq_len = read_int(cache, "seq_len", x.shape[1] - 20)
     pred_len = read_int(cache, "pred_len", 20)
     required = seq_len + pred_len
     valid = mask[:, :required].sum(axis=1) >= required
     x = x[valid, :required, :]
     if x.shape[0] == 0:
-        raise ValueError(f"No valid rows in {path}")
+        raise ValueError(f"No valid rows for {data.subset} at {anchor}")
     return x[:, :seq_len, :], x[:, seq_len:required, :], seq_len, pred_len
 
 
@@ -97,8 +118,8 @@ def mean(values: list[float]) -> float:
     return float(sum(values) / len(values)) if values else float("nan")
 
 
-def write_result_arrays(result_root: Path, model: str, table: str, anchor: str, pred: np.ndarray, true: np.ndarray) -> str:
-    result_dir = result_root / table / model / anchor / DATASET
+def write_result_arrays(data: ExampleData, result_root: Path, model: str, table: str, anchor: str, pred: np.ndarray, true: np.ndarray) -> str:
+    result_dir = result_root / table / model / anchor / data.subset
     result_dir.mkdir(parents=True, exist_ok=True)
     np.save(result_dir / "pred.npy", pred.astype(np.float32))
     np.save(result_dir / "true.npy", true.astype(np.float32))
@@ -110,22 +131,21 @@ def write_result_arrays(result_root: Path, model: str, table: str, anchor: str, 
     return result_dir.as_posix()
 
 
-def run_main_table(data_root: Path, output: Path) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+def run_main_table(data: ExampleData, output: Path) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     detail_rows: list[dict[str, object]] = []
     result_root = output / "result_arrays"
     for anchor in ANCHORS:
-        cache_path = data_root / "context60" / "hist5" / anchor / DATASET / "qar_compact_shiftN80.npz"
-        context, true, seq_len, pred_len = load_forecast_cache(cache_path)
+        context, true, seq_len, pred_len = load_forecast_cache(data, anchor, 5)
         for model in MAIN_MODELS:
             pred = FORECASTERS[model](context, pred_len)
             metric = metrics_from_arrays(pred, true)
-            result_dir = write_result_arrays(result_root, model, "main", anchor, pred, true)
+            result_dir = write_result_arrays(data, result_root, model, "main", anchor, pred, true)
             detail_rows.append(
                 {
                     "history_count": 5,
                     "anchor": anchor,
-                    "dataset": DATASET,
-                    "dataset_label": DATASET_LABEL,
+                    "dataset": data.subset,
+                    "dataset_label": data.label,
                     "model": model,
                     "seq_len": seq_len,
                     "pred_len": pred_len,
@@ -147,8 +167,8 @@ def run_main_table(data_root: Path, output: Path) -> tuple[list[dict[str, object
         table_rows.append(
             {
                 "model": model,
-                "dataset": DATASET,
-                "dataset_label": DATASET_LABEL,
+                "dataset": data.subset,
+                "dataset_label": data.label,
                 "n_anchors": len(sub),
                 "mae": mae,
                 "mse": mse,
@@ -171,7 +191,7 @@ def run_main_table(data_root: Path, output: Path) -> tuple[list[dict[str, object
     return table_rows, detail_rows
 
 
-def run_hist_analysis(data_root: Path, output: Path) -> list[dict[str, object]]:
+def run_hist_analysis(data: ExampleData, output: Path) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for model in MAIN_MODELS:
         row: dict[str, object] = {"Foundation Model": model}
@@ -179,8 +199,7 @@ def run_hist_analysis(data_root: Path, output: Path) -> list[dict[str, object]]:
             losses = []
             n_anchor_rows = 0
             for anchor in ANCHORS:
-                cache_path = data_root / "context60" / f"hist{hist}" / anchor / DATASET / "qar_compact_shiftN80.npz"
-                context, true, _, pred_len = load_forecast_cache(cache_path)
+                context, true, _, pred_len = load_forecast_cache(data, anchor, hist)
                 pred = FORECASTERS[model](context, pred_len)
                 losses.append(metrics_from_arrays(pred, true)["loss"])
                 n_anchor_rows += 1
@@ -195,11 +214,10 @@ def run_hist_analysis(data_root: Path, output: Path) -> list[dict[str, object]]:
     return rows
 
 
-def run_uni_multi(data_root: Path, output: Path) -> list[dict[str, object]]:
+def run_uni_multi(data: ExampleData, output: Path) -> list[dict[str, object]]:
     detail_rows: list[dict[str, object]] = []
     for anchor in ANCHORS:
-        cache_path = data_root / "context60" / "hist5" / anchor / DATASET / "qar_compact_shiftN80.npz"
-        context, true, _, pred_len = load_forecast_cache(cache_path)
+        context, true, _, pred_len = load_forecast_cache(data, anchor, 5)
         n_features = true.shape[2]
         for model in UNI_MULTI_MODELS:
             pred_multi = FORECASTERS[model](context, pred_len)
@@ -214,8 +232,8 @@ def run_uni_multi(data_root: Path, output: Path) -> list[dict[str, object]]:
             uni_metric = metrics_from_arrays(pred_uni, true)
             detail_rows.append(
                 {
-                    "dataset": DATASET,
-                    "dataset_label": DATASET_LABEL,
+                    "dataset": data.subset,
+                    "dataset_label": data.label,
                     "anchor": anchor,
                     "model": model,
                     "n_features": n_features,
@@ -234,7 +252,7 @@ def run_uni_multi(data_root: Path, output: Path) -> list[dict[str, object]]:
         rows.append(
             {
                 "model": model,
-                "dataset": DATASET,
+                "dataset": data.subset,
                 "n_anchors": len(sub),
                 "n_features": int(sub[0]["n_features"]) if sub else 0,
                 "univariate_stitched_loss": mean([float(row["univariate_stitched_loss"]) for row in sub]),
@@ -312,9 +330,8 @@ def binary_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float | 
     }
 
 
-def run_classification(data_root: Path, output: Path) -> list[dict[str, object]]:
-    cache_path = data_root / "classification" / DATASET / "qar_compact_shiftN80.npz"
-    cache = np.load(cache_path, allow_pickle=False)
+def run_classification(data: ExampleData, output: Path) -> list[dict[str, object]]:
+    cache = data.read()
     x = np.asarray(cache["x"], dtype=np.float64)
     labels = np.asarray(cache["labels"], dtype=int)
     score = x[:, 55:, 0].mean(axis=1) - x[:, :25, 0].mean(axis=1)
@@ -330,8 +347,8 @@ def run_classification(data_root: Path, output: Path) -> list[dict[str, object]]
     pred = (score[test_start:] > threshold).astype(int)
     metrics = binary_metrics(test_labels, pred)
     row = {
-        "dataset": DATASET,
-        "dataset_label": DATASET_LABEL,
+        "dataset": data.subset,
+        "dataset_label": data.label,
         "model": "BleedPressureThreshold",
         "feature": "bleed_air_pressure",
         "train_samples": train_end,
@@ -366,6 +383,9 @@ def run_classification(data_root: Path, output: Path) -> list[dict[str, object]]
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--raw-root", type=Path, help="Use a real Apache TsFile directory or ZIP")
+    parser.add_argument("--subset", default="320-DIFF")
+    parser.add_argument("--max-per-class", type=int, default=12)
     parser.add_argument("--data-root", type=Path, default=Path("examples/qar_context60/data"))
     parser.add_argument("--output", type=Path, default=Path("examples/qar_context60/outputs/smoke"))
     parser.add_argument("--clean", action="store_true", help="Remove the output directory before running.")
@@ -375,13 +395,14 @@ def main() -> None:
         shutil.rmtree(args.output)
     args.output.mkdir(parents=True, exist_ok=True)
 
-    main_rows, detail_rows = run_main_table(args.data_root, args.output)
-    hist_rows = run_hist_analysis(args.data_root, args.output)
-    uni_multi_rows = run_uni_multi(args.data_root, args.output)
-    cls_rows = run_classification(args.data_root, args.output)
+    data = ExampleData(args.raw_root, args.subset, args.max_per_class) if args.raw_root else ExampleData(args.data_root)
+    main_rows, detail_rows = run_main_table(data, args.output)
+    hist_rows = run_hist_analysis(data, args.output)
+    uni_multi_rows = run_uni_multi(data, args.output)
+    cls_rows = run_classification(data, args.output)
 
     summary = {
-        "data_root": args.data_root.as_posix(),
+        "data_root": data.root.as_posix(),
         "output": args.output.as_posix(),
         "main_rows": len(main_rows),
         "main_anchor_rows": len(detail_rows),

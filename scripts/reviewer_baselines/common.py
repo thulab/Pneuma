@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 
@@ -133,10 +132,3 @@ def precision_at_recall_floor(
         "n_test": int(y.size),
         "n_positive": n_pos,
     }
-
-
-def cache_path(cache_root: Path, dataset: str) -> Path:
-    path = cache_root / dataset / "qar_compact_shiftN80.npz"
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    return path

@@ -15,10 +15,12 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
-from prepare_tsfile_compact_custom_conditions import DATASET_RE, DEFAULT_DATASETS, time_key_from_source
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_files import DATASET_RE, SUBSETS as DEFAULT_DATASETS, qar_time_key_int as time_key_from_source
 
 
 def sha256(path):

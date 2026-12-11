@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end smoke test for a fresh local setup.
-#
-# Expected local layout after downloading the public data package:
-#   data/pneuma/<subset>/<label>/*.tsfile
-#   data/iotdb-2.0.2-lib/
-#
-# This script builds small compact caches from the TsFile input and runs one small
-# experiment for forecasting, classification, and anomaly detection.
+# Read a small real TsFile sample and run one epoch for each task.
 
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-data}"
@@ -16,19 +9,17 @@ RAW_ROOT="${RAW_ROOT:-${DATA_ROOT}/pneuma}"
 DATASETS="${DATASETS:-320-DIFF}"
 RUN_PREFIX="${RUN_PREFIX:-quickstart_smoke_$(date +%Y%m%d_%H%M%S)}"
 
-echo "[1/4] Build compact caches from ${ZIP_PATH:-${RAW_ROOT}}"
-PYTHON="${PYTHON}" \
-DATA_ROOT="${DATA_ROOT}" \
-RAW_ROOT="${RAW_ROOT}" \
-DATASETS="${DATASETS}" \
-HISTORY_COUNTS="5" \
-MAX_PER_CLASS="${MAX_PER_CLASS:-12}" \
-bash scripts/reproduce/prepare_current_caches.sh
+# The earliest normal 787-CAC flights have incomplete classification windows.
+# Include enough chronological records for the one-class training split.
+case " ${DATASETS} " in
+  *" 787-CAC "*) export MAX_PER_CLASS="${MAX_PER_CLASS:-96}" ;;
+  *)             export MAX_PER_CLASS="${MAX_PER_CLASS:-12}" ;;
+esac
+export RAW_ROOT
 
-echo "[2/4] Forecast smoke"
+echo "[1/3] Forecast smoke"
 PYTHON="${PYTHON}" \
 DATA_ROOT="${DATA_ROOT}" \
-COMPACT_ROOT="${DATA_ROOT}/compact/forecast_segments/predict_2_3" \
 DATASETS="${DATASETS}" \
 MODELS="DLinear" \
 RUN_TAG="${RUN_PREFIX}_forecast" \
@@ -39,10 +30,9 @@ CHECKPOINTS="./checkpoints/${RUN_PREFIX}/forecast" \
 LOG_DIR="./logs/${RUN_PREFIX}/forecast" \
 bash scripts/long_term_forecast/run_QAR_tsfile_forecast_shiftN80.sh
 
-echo "[3/4] Classification smoke"
+echo "[2/3] Classification smoke"
 PYTHON="${PYTHON}" \
 DATA_ROOT="${DATA_ROOT}" \
-COMPACT_ROOT="${DATA_ROOT}/compact/classification" \
 DATASETS="${DATASETS}" \
 MODELS="DLinear" \
 RUN_TAG="${RUN_PREFIX}_classification" \
@@ -52,11 +42,10 @@ CHECKPOINTS="./checkpoints/${RUN_PREFIX}/classification" \
 LOG_DIR="./logs/${RUN_PREFIX}/classification" \
 bash scripts/reproduce/run_current_classification.sh
 
-echo "[4/4] Anomaly-detection smoke"
+echo "[3/3] Anomaly-detection smoke"
 PYTHON="${PYTHON}" \
 PYTHON_BIN="${PYTHON}" \
 DATA_ROOT="${DATA_ROOT}" \
-COMPACT_ROOT="${DATA_ROOT}/compact/classification" \
 DATASETS="${DATASETS}" \
 MODELS="AnomalyTransformer" \
 RUN_TAG="${RUN_PREFIX}_anomaly" \

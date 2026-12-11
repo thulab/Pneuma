@@ -16,6 +16,8 @@ import numpy as np
 import torch
 
 from data_provider.data_loader import QARFlightDataset, qar_time_sort_key, qar_time_key_int
+from data_provider.pneuma_files import SUBSETS, list_flights
+from data_provider.pneuma_tsfile import feature_names, window_spec, with_history
 from utils.benchmark_metrics import precision_at_recall
 from utils.run_metadata import seed_everything
 
@@ -66,27 +68,21 @@ class SubsetNamingTests(unittest.TestCase):
                         output.writestr(f'Pneuma/{subset}/{label}/sample_000001.tsfile', b'sample')
                 output.writestr('Pneuma/manifest.json', '{}')
                 output.writestr('Pneuma/unknown/normal/sample.tsfile', b'ignored')
-            for name in ['prepare_tsfile_compact_custom_conditions',
-                         'prepare_tsfile_compact_from_zip', 'prepare_tsfile_compact_b787']:
-                with self.subTest(parser=name):
-                    module = load_script(name, f'tools/prepare/{name}.py')
-                    groups = module.scan_zip(archive)
-                    self.assertEqual(set(groups), set(self.SUBSETS))
-                    for subset in self.SUBSETS:
-                        self.assertEqual(set(groups[subset]), {'normal', 'fault_warning'})
+            for subset in self.SUBSETS:
+                flights = list_flights(archive, subset)
+                self.assertEqual({f.label for f in flights}, {0, 1})
+                self.assertEqual(len(flights), 2)
             selection = load_script('subset_selection', 'tools/prepare/make_tsfile_subset.py')
             self.assertEqual(len(selection.scan_zip(archive, set(self.SUBSETS))), 18)
 
     def test_aircraft_specific_preprocessing_modes(self):
-        prepare = load_script('subset_modes', 'tools/prepare/prepare_tsfile_compact_custom_conditions.py')
-        self.assertEqual(prepare.DEFAULT_DATASETS, self.SUBSETS)
-        self.assertEqual(prepare.classification_mode('787-CAC'), 'b787_anchors')
-        self.assertEqual(prepare.classification_mode('777-PRSOV'), 'b777_anchors')
-        self.assertEqual(prepare.forecast_mode('787-CAC', 'predict_2_3'), 'b787_predict_2_3')
-        self.assertEqual(prepare.forecast_mode('777-PRSOV', 'predict_2_3'), 'b777_predict_2_3')
+        self.assertEqual(tuple(self.SUBSETS), SUBSETS)
+        for subset, length, channels in [('320-DIFF', 2235, 16), ('787-CAC', 2920, 20), ('777-PRSOV', 2235, 8)]:
+            self.assertEqual(len(feature_names(subset)), channels)
+            self.assertEqual(sum(p+q for _, _, p, q in window_spec(subset)), length)
+            self.assertEqual(window_spec(subset, 'predict_2_3'), ((2, 3, 30, 50),))
 
     def test_directory_input_keeps_archive_order_and_sources(self):
-        prepare = load_script('directory_input', 'tools/prepare/prepare_tsfile_compact_custom_conditions.py')
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             raw = directory / 'raw'
@@ -100,17 +96,19 @@ class SubsetNamingTests(unittest.TestCase):
                             path.parent.mkdir(parents=True, exist_ok=True)
                             path.write_bytes(b'sample')
                             output.writestr('Pneuma/' + relative, b'sample')
-            self.assertEqual(prepare.scan_directory(raw), prepare.scan_zip(archive))
+            for subset in self.SUBSETS:
+                identity = lambda f: (f.source, f.time, f.label)
+                self.assertEqual(list(map(identity, list_flights(raw, subset))),
+                                 list(map(identity, list_flights(archive, subset))))
 
     def test_numbered_samples_preserve_order_across_labels_and_splits(self):
-        prepare = load_script('numbered_order', 'tools/prepare/prepare_tsfile_compact_custom_conditions.py')
         selection = load_script('numbered_selection', 'tools/prepare/make_tsfile_subset.py')
         sources = [f'Pneuma/320-DIFF/{["normal", "fault_warning"][i % 2]}/sample_{i:06d}.tsfile' for i in range(1, 31)]
         shuffled = sources[::2][::-1] + sources[1::2][::-1]
-        for key in [prepare.time_key_from_source, selection.time_key_from_source,
+        for key in [selection.time_key_from_source,
                     qar_time_key_int, qar_time_sort_key]:
             self.assertEqual(sorted(shuffled, key=key), sources)
-        self.assertEqual([prepare.time_key_from_source(s) for s in sources], list(range(1, 31)))
+        self.assertEqual([qar_time_key_int(s) for s in sources], list(range(1, 31)))
         for flag in ['TRAIN', 'VAL', 'TEST']:
             expected = QARFlightDataset._split_by_flag_per_class(
                 sources, flag, label_fn=lambda s: {'normal': 0, 'fault_warning': 1}[s.split('/')[2]])
@@ -175,9 +173,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(QARFlightDataset._split_bounds_keep_test(20), (14, 15))
 
     def test_a321_weav_preprocessing_mode(self):
-        prepare = load_script('prepare_release', 'tools/prepare/prepare_tsfile_compact_custom_conditions.py')
-        self.assertEqual(prepare.classification_mode('321-WEAV'), 'standard_anchors')
-        self.assertEqual(prepare.classification_mode('320-DIFF'), 'standard_anchors')
+        self.assertEqual(window_spec('321-WEAV'), window_spec('320-DIFF'))
 
     def test_xpatch_point_level_patch(self):
         from models.xPatch import Model
@@ -233,29 +229,19 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(rocket.split_bounds_keep_test(20), expected)
 
     def test_history_shapes_and_normal_only(self):
-        history = load_script('history_release', 'scripts/long_term_forecast/build_qar_history_forecast_compacts.py')
-        with tempfile.TemporaryDirectory() as directory:
-            directory = Path(directory)
-            source = directory / 'source.npz'
-            np.savez_compressed(source, x=np.arange(8 * 80 * 2, dtype=np.float32).reshape(8, 80, 2),
-                                labels=np.array([0, 1, 0, 1, 0, 0, 0, 0]),
-                                sources=np.array([f'flight{i}' for i in range(8)]), time_keys=np.arange(8))
-            for count in [2, 3, 5]:
-                target = directory / f'hist{count}.npz'
-                history.build_one(source, target, count, 80, 60, 20)
-                with np.load(target) as cache:
-                    self.assertEqual(cache['x'].shape, (8-count, count*80+80, 2))
-                    self.assertEqual(int(cache['seq_len'][0]), count*80+60)
-            normal = directory / 'normal.npz'
-            history.build_one(source, normal, 2, 80, 60, 20, normal_only=True)
-            with np.load(normal) as cache:
-                self.assertTrue(np.all(cache['labels'] == 0))
-                self.assertEqual(cache['class_names'].tolist(), ['normal', 'fault_warning'])
-                self.assertFalse(any('flight1' in s or 'flight3' in s for s in cache['history_sources']))
-            before = normal.read_bytes()
-            with self.assertRaises(ValueError):
-                history.build_one(source, normal, 2, 80, 40, 20)
-            self.assertEqual(normal.read_bytes(), before)
+        batch = dict(x=np.arange(8*80*2, dtype=np.float32).reshape(8, 80, 2),
+                     mask=np.ones((8, 80)), labels=np.array([0, 1, 0, 1, 0, 0, 0, 0]),
+                     sources=np.array([f'flight{i}' for i in range(8)]), time_keys=np.arange(8))
+        for count in [2, 3, 5]:
+            data = with_history(batch, count)
+            self.assertEqual(data['x'].shape, (8-count, count*80+80, 2))
+            self.assertEqual(int(data['seq_len'][0]), count*80+60)
+            np.testing.assert_array_equal(data['x'][0], batch['x'][:count+1].reshape(-1, 2))
+        data = with_history(batch, 2, normal_only=True)
+        self.assertTrue(np.all(data['labels'] == 0))
+        self.assertFalse(any('flight1' in s or 'flight3' in s for s in data['history_sources']))
+        with self.assertRaises(ValueError):
+            with_history(batch, 8)
 
     def test_mamba_name_points_to_state_space_implementation(self):
         code = (ROOT / 'models/MambaSL.py').read_text()

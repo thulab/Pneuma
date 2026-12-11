@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source scripts/reproduce/pneuma_input.sh
 
-# Zero-shot forecasting on QAR tsfile compact caches.
+# Zero-shot forecasting on QAR Apache TsFile data.
 # Uses the same QAR_forecast loader as the full-shot task, but calls
 # run.py --task_name zero_shot_forecast --is_training 0.
 
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-data}"
-COMPACT_ROOT="${COMPACT_ROOT:-${DATA_ROOT}/compact/context60/hist5/predict_2_3}"
 DATASETS="${DATASETS:-320-DIFF 320-HPV 320-PRV 320-WEAV 320-LOW 321-DIFF 321-WEAV 787-CAC 777-PRSOV}"
 MODELS="${MODELS:-Chronos2 TiRex2 TimesFM Toto Moirai}"
 RUN_TAG="${RUN_TAG:-qar_context60_zero_shot_$(date +%Y%m%d_%H%M%S)}"
 
+HISTORY_COUNT="${HISTORY_COUNT:-5}"
 SEQ_LEN="${SEQ_LEN:-460}"
 LABEL_LEN="${LABEL_LEN:-20}"
 PRED_LEN="${PRED_LEN:-20}"
@@ -49,7 +50,6 @@ fi
 
 echo "Run tag: ${RUN_TAG}"
 echo "Task: zero_shot_forecast"
-echo "Compact root: ${COMPACT_ROOT}"
 echo "Datasets: ${DATASETS}"
 echo "Models: ${MODELS}"
 echo "Window: seq_len=${SEQ_LEN}, label_len=${LABEL_LEN}, pred_len=${PRED_LEN}"
@@ -62,20 +62,7 @@ fi
 
 failures=0
 for dataset in ${DATASETS}; do
-  root_path="${COMPACT_ROOT}/${dataset}/"
-  cache_path="${root_path}/qar_compact_shiftN80.npz"
-  if [[ ! -f "${cache_path}" ]]; then
-    echo "Missing compact cache: ${cache_path}" >&2
-    exit 1
-  fi
-
-  feature_count="$("${PYTHON}" - "${cache_path}" <<'PY'
-import sys
-import numpy as np
-cache = np.load(sys.argv[1], allow_pickle=False)
-print(int(cache["x"].shape[2]))
-PY
-)"
+  pneuma_input "${dataset}" "${PYTHON}"
 
   for model in ${MODELS}; do
     des="${RUN_TAG}_${dataset}_${model}"
@@ -87,10 +74,9 @@ PY
     "${PYTHON}" -u run.py \
       --task_name zero_shot_forecast \
       --is_training 0 \
-      --root_path "${root_path}" \
+      "${input_args[@]}" \
       --qar_split_strategy "${QAR_SPLIT_STRATEGY}" \
       --qar_split_boundary "${SPLIT_BOUNDARY}" \
-      --data_path qar_compact_shiftN80.npz \
       --model_id "${model_id}" \
       --model "${model}" \
       --data QAR_forecast \

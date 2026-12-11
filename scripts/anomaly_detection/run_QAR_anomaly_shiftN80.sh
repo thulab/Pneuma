@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source scripts/reproduce/pneuma_input.sh
 
 # QAR one-class anomaly detection.
 #
@@ -10,7 +11,6 @@ set -euo pipefail
 
 PROJECT_ROOT="${PROJECT_ROOT:-$(pwd)}"
 DATA_ROOT="${DATA_ROOT:-data}"
-COMPACT_ROOT="${COMPACT_ROOT:-${DATA_ROOT}/compact/classification}"
 RUN_TAG="${RUN_TAG:-qar_anomaly_oneclass_$(date +%Y%m%d_%H%M%S)}"
 PYTHON_BIN="${PYTHON_BIN:-${PYTHON:-python}}"
 IS_TRAINING="${IS_TRAINING:-1}"
@@ -55,29 +55,10 @@ fi
 
 failures=0
 for dataset in ${DATASETS}; do
-  root_path="${COMPACT_ROOT}/${dataset}"
-  cache_path="${root_path}/qar_compact_shiftN80.npz"
-  if [ ! -f "${cache_path}" ]; then
-    failures=$((failures + 1))
-    echo "[skip] ${dataset}: missing ${cache_path}"
-    for model in ${MODELS}; do
-      printf "%s\t%s\t%s\t%s\t%s\t%s\n" "${dataset}" "${model}" "2" "" "${root_path}" "" >> "${SUMMARY_FILE}"
-    done
-    continue
-  fi
-
-  cache_shape=$("${PYTHON_BIN}" - <<PY
-import numpy as np
-c = np.load(r"${cache_path}", allow_pickle=False)
-shape = c["x"].shape
-print(int(shape[2]), int(shape[1]))
-PY
-)
-  read -r enc_in cache_seq_len <<< "${cache_shape}"
+  pneuma_input "${dataset}" "${PYTHON_BIN}"
+  enc_in="${feature_count}"
   seq_len="${SEQ_LEN}"
-  if [[ "${seq_len}" == "auto" ]]; then
-    seq_len="${cache_seq_len}"
-  fi
+  if [[ "${seq_len}" == "auto" ]]; then seq_len="${flight_length}"; fi
 
   for model in ${MODELS}; do
     log_file="${SUMMARY_DIR}/${dataset}_${model}.log"
@@ -89,8 +70,7 @@ PY
       --model_id "${RUN_TAG}_${dataset}" \
       --model "${model}" \
       --data QAR_anomaly \
-      --root_path "${root_path}" \
-      --data_path qar_compact_shiftN80.npz \
+      "${input_args[@]}" \
       --features M \
       --seq_len "${seq_len}" \
       --pred_len 0 \

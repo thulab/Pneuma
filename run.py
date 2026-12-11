@@ -23,6 +23,13 @@ if __name__ == '__main__':
     parser.add_argument('--data', type=str, required=True, default='ETTh1', help='dataset type')
     parser.add_argument('--root_path', type=str, default='./data/ETT/', help='root path of the data file')
     parser.add_argument('--data_path', type=str, default='ETTh1.csv', help='data file')
+    parser.add_argument('--pneuma_subset', help='Pneuma subset in the TsFile directory or ZIP at --root_path')
+    parser.add_argument('--pneuma_anchor', default='predict_2_3', help='Forecast phase transition')
+    parser.add_argument('--pneuma_history', type=int, default=0, help='Number of prior 80-point flight segments')
+    parser.add_argument('--pneuma_channel', help='Univariate channel name or zero-based index')
+    parser.add_argument('--pneuma_normal_history', action='store_true', help='Build histories using only normal flights')
+    parser.add_argument('--pneuma_selection', help='Optional flight selection CSV or W-specific selection directory')
+    parser.add_argument('--pneuma_max_per_class', type=int, default=0, help='Limit candidate flights per class (0 = all)')
     parser.add_argument('--qar_split_strategy', type=str, default='chrono',
                         choices=['chrono', 'per_class_chrono'],
                         help='QAR compact split strategy: global chronological or per-class chronological 70/10/20')
@@ -193,6 +200,14 @@ if __name__ == '__main__':
     parser.add_argument('--pos', type=int, choices=[0, 1], default=1, help='Positional Embedding. Set pos to 0 or 1')
 
     args = parser.parse_args()
+    if args.data in {'QAR', 'QAR_shift', 'QAR_forecast', 'QAR_anomaly', 'QAR_forecast_anomaly'}:
+        from data_provider.pneuma_files import pneuma_subset
+        from data_provider.pneuma_tsfile import feature_names
+        args.pneuma_subset = pneuma_subset(args, args.root_path)
+        if args.pneuma_channel is not None and args.data in {'QAR_forecast', 'QAR_forecast_anomaly'}:
+            args.enc_in = args.dec_in = args.c_out = 1
+        elif args.pneuma_subset:
+            args.enc_in = args.dec_in = args.c_out = len(feature_names(args.pneuma_subset))
     os.environ['QAR_SPLIT_BOUNDARY'] = args.qar_split_boundary
     seed_everything(args.seed)
     print('Effective experiment seed: {}'.format(args.seed))

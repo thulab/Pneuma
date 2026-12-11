@@ -15,21 +15,27 @@ import json
 import math
 import random
 import time
+import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.finetune.pneuma_input import load_finetune_data
+
 ANCHORS = ["predict_2_3", "predict_4_5", "predict_5_6", "predict_8_9"]
 
 
 def arguments():
     p = argparse.ArgumentParser()
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--version", choices=["1.0", "1.1"], required=True)
     p.add_argument("--model-path", type=Path, required=True)
-    p.add_argument("--compact-root", type=Path, required=True)
-    p.add_argument("--aligned-index-root", type=Path, required=True)
+    p.add_argument("--raw-root", "--compact-root", type=Path, required=True)
+    p.add_argument("--normal-history", action="store_true", help="Use only normal flights for histories and targets")
+    p.add_argument("--aligned-index-root", type=Path, help="Optional fixed index directory for matching a previous run")
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--dataset", required=True)
     p.add_argument("--anchors", nargs="+", default=ANCHORS)
@@ -66,10 +72,6 @@ def sha256(path):
         for chunk in iter(lambda: f.read(2**20), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def evenly(ids, maximum):
-    return ids if len(ids) <= maximum else ids[np.linspace(0, len(ids)-1, maximum, dtype=np.int64)]
 
 
 def score(pred, truth):
@@ -115,17 +117,17 @@ class Forecaster:
         self.args = args
         if args.version == "2.0":
             from uni2ts.model.moirai2 import Moirai2Module, Moirai2Forecast
-            self.module = Moirai2Module.from_pretrained(str(args.model_path)).cuda()
+            self.module = Moirai2Module.from_pretrained(str(args.model_path)).to(args.device)
             self.forecast = Moirai2Forecast(module=self.module, prediction_length=args.pred_len,
                 context_length=args.seq_len, target_dim=1, feat_dynamic_real_dim=0,
-                past_feat_dynamic_real_dim=0).cuda()
+                past_feat_dynamic_real_dim=0).to(args.device)
             self.patch_size = self.module.patch_size
         else:
             from uni2ts.model.moirai import MoiraiModule, MoiraiForecast
-            self.module = MoiraiModule.from_pretrained(str(args.model_path)).cuda()
+            self.module = MoiraiModule.from_pretrained(str(args.model_path)).to(args.device)
             self.forecast = MoiraiForecast(module=self.module, prediction_length=args.pred_len,
                 context_length=args.seq_len, patch_size=32, target_dim=1,
-                feat_dynamic_real_dim=0, past_feat_dynamic_real_dim=0).cuda()
+                feat_dynamic_real_dim=0, past_feat_dynamic_real_dim=0).to(args.device)
             self.patch_size = 32
         self.module.eval()
 
@@ -175,7 +177,7 @@ class Forecaster:
             # heavy-tailed LogNormal components can explode with tiny weights.
             # Fork RNG makes validation and paired tests exactly reproducible,
             # without altering the RNG used by native training losses.
-            with torch.random.fork_rng(devices=[past.device]):
+            with torch.random.fork_rng(devices=[past.device] if past.is_cuda else []):
                 torch.manual_seed(self.args.seed)
                 samples=distr.sample(torch.Size([100]))
             future=samples[:,:,ctx_tokens:,:self.patch_size].flatten(2)[:,:,:self.args.pred_len]
@@ -190,38 +192,9 @@ class Forecaster:
         past = np.ascontiguousarray(raw[:, :self.args.seq_len].transpose(0, 2, 1)).reshape(-1, self.args.seq_len)
         output=[]
         for start in range(0, len(past), self.args.eval_batch_size):
-            batch = torch.from_numpy(past[start:start+self.args.eval_batch_size]).cuda()
+            batch = torch.from_numpy(past[start:start+self.args.eval_batch_size]).to(self.args.device)
             output.append(self.point(batch).float().cpu().numpy())
         return np.concatenate(output).reshape(len(raw), raw.shape[2], self.args.pred_len).transpose(0,2,1)
-
-
-def load_data(args):
-    train, val, test, inventory = [], {}, {}, {}
-    for anchor in args.anchors:
-        cache = args.compact_root / anchor / args.dataset / "qar_compact_shiftN80.npz"
-        with np.load(cache) as data:
-            raw = np.asarray(data["x"], dtype=np.float32)
-        ixroot = args.aligned_index_root / anchor / args.dataset
-        indices = {split: np.load(ixroot / f"{split}_indices.npy") for split in ["train", "val", "test"]}
-        assert not set(indices["train"]) & set(indices["val"])
-        assert not set(indices["train"]) & set(indices["test"])
-        assert not set(indices["val"]) & set(indices["test"])
-        chosen = {"train": evenly(indices["train"], args.train_per_anchor),
-                  "val": evenly(indices["val"], args.val_per_anchor), "test": indices["test"]}
-        if args.max_test_samples:
-            chosen["test"] = chosen["test"][:args.max_test_samples]
-        arrays = {s: np.ascontiguousarray(raw[ids, :args.seq_len+args.pred_len]) for s,ids in chosen.items()}
-        train.append(arrays["train"].transpose(0,2,1).reshape(-1,args.seq_len+args.pred_len))
-        val[anchor] = arrays["val"]
-        test[anchor] = arrays["test"]
-        inventory[anchor] = {"n_features": raw.shape[2], "cache_path": str(cache),
-            "counts": {s:len(ids) for s,ids in chosen.items()},
-            "indices_sha256": {s:sha256(ixroot/f"{s}_indices.npy") for s in chosen}}
-        out = args.output_dir / "indices" / anchor
-        out.mkdir(parents=True)
-        for split, ids in chosen.items():
-            np.save(out / f"{split}.npy", ids)
-    return np.concatenate(train), val, test, inventory
 
 
 def evaluate(forecaster, arrays, stage, save=False):
@@ -267,9 +240,9 @@ def main():
     torch.cuda.manual_seed_all(args.seed)
     torch.set_num_threads(4)
     started=time.time()
-    train,val,test,inventory=load_data(args)
+    train,val,test,inventory=load_finetune_data(args)
     model=Forecaster(args)
-    check=torch.from_numpy(train[:2,:args.seq_len]).cuda()
+    check=torch.from_numpy(train[:2,:args.seq_len]).to(args.device)
     with torch.no_grad():
         before=model.point(check).clone()
     targets=inject_lora(model.module,args)
@@ -316,7 +289,7 @@ def main():
     first_grad=None
     for step in range(1,args.num_steps+1):
         model.module.train()
-        batch=torch.from_numpy(train[rng.integers(0,len(train),size=args.batch_size)]).cuda()
+        batch=torch.from_numpy(train[rng.integers(0,len(train),size=args.batch_size)]).to(args.device)
         optimizer.zero_grad(set_to_none=True)
         loss=model.native_loss(batch[:,:args.seq_len],batch[:,args.seq_len:])
         if not torch.isfinite(loss):

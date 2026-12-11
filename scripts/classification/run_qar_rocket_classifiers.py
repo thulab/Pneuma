@@ -1,21 +1,5 @@
 #!/usr/bin/env python
-"""Run ROCKET-family classifiers on QAR compact classification caches.
-
-This script is intentionally separate from the neural-network classification
-entry point because MiniROCKET/MultiROCKET are sklearn-style feature transforms
-rather than torch models.  It reuses the same compact cache format and either
-the cached fixed split flags, when present, or the same per-class chronological
-70/10/20 split used by ``QARFlightDatasetShift``.
-
-Input cache:
-    <compact_root>/<dataset>/qar_compact_shiftN80.npz
-
-Expected arrays:
-    x:      (N, T, C)
-    labels: (N,)
-    sources/time_keys optional, used only for chronological sorting.
-    split_flags optional, 0/1/2 or TRAIN/VAL/TEST, used to force a fixed split.
-"""
+"""Run ROCKET-family classifiers on Pneuma flight windows from a TsFile directory or ZIP."""
 
 from __future__ import annotations
 
@@ -37,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from data_provider.pneuma_tsfile import experiment_input
 from utils.engineering_metrics import binary_metrics_at_recall, binary_metrics_at_threshold
 from utils.benchmark_metrics import precision_at_recall
 
@@ -127,19 +112,19 @@ def split_indices_by_flags(split_flags: np.ndarray, flag: str, keys: np.ndarray)
     return selected_arr
 
 
-def load_cache(cache_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
-    cache = np.load(cache_path, allow_pickle=False)
+def load_cache(root: Path, dataset: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
+    cache = experiment_input(root, dataset)
     x = cache["x"].astype(np.float32, copy=False)
     y = cache["labels"].astype(np.int64, copy=False)
-    if "time_keys" in cache.files:
+    if "time_keys" in cache:
         keys = cache["time_keys"].astype(np.int64, copy=False)
     else:
         keys = np.arange(y.shape[0], dtype=np.int64)
-    split_flags = cache["split_flags"] if "split_flags" in cache.files else None
+    split_flags = cache["split_flags"] if "split_flags" in cache else None
     meta = {
         "shape": list(x.shape),
         "label_counts": {int(k): int(v) for k, v in zip(*np.unique(y, return_counts=True))},
-        "cache_path": str(cache_path),
+        "cache_path": str(root),
         "uses_split_flags": split_flags is not None,
     }
     return x, y, keys, split_flags, meta
@@ -161,7 +146,7 @@ def make_transform(model: str, n_kernels: int, n_jobs: int, random_state: int):
 def run_one(
     dataset: str,
     model: str,
-    compact_root: Path,
+    raw_root: Path,
     output_dir: Path,
     n_kernels: int,
     n_jobs: int,
@@ -169,8 +154,7 @@ def run_one(
     max_train_samples: int | None = None,
     max_test_samples: int | None = None,
 ) -> dict:
-    cache_path = compact_root / dataset / "qar_compact_shiftN80.npz"
-    x, y, keys, split_flags, meta = load_cache(cache_path)
+    x, y, keys, split_flags, meta = load_cache(raw_root, dataset)
     if split_flags is not None:
         train_idx = split_indices_by_flags(split_flags, "TRAIN", keys)
         val_idx = split_indices_by_flags(split_flags, "VAL", keys)
@@ -342,7 +326,7 @@ def parse_list(text: str, default: Iterable[str]) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compact_root", type=Path, default=Path("data/compact/classification"))
+    parser.add_argument("--raw-root", "--compact_root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--models", default="MiniROCKET MultiROCKET")
     parser.add_argument("--output_dir", type=Path, default=Path("experiment_artifacts/QAR_benchmark_matrix_20260714/rocket_classification"))
@@ -371,7 +355,7 @@ def main() -> None:
                     row = run_one(
                         dataset=dataset,
                         model=model,
-                        compact_root=args.compact_root,
+                        raw_root=args.raw_root,
                         output_dir=args.output_dir,
                         n_kernels=args.n_kernels,
                         n_jobs=args.n_jobs,
@@ -392,7 +376,7 @@ def main() -> None:
     df.to_csv(args.output_dir / "all_metrics.csv", index=False, encoding="utf-8-sig")
     with (args.output_dir / "README.md").open("w", encoding="utf-8") as f:
         f.write("# QAR ROCKET classification\n\n")
-        f.write(f"- Compact root: `{args.compact_root}`\n")
+        f.write(f"- Input root: `{args.raw_root}`\n")
         f.write(f"- Split: cached `split_flags` if present; otherwise per-class chronological 70/10/20 with `{args.split_boundary}` rounding.\n")
         f.write(f"- Models: `{', '.join(models)}`\n")
         f.write(f"- n_kernels: `{args.n_kernels}`; n_jobs: `{args.n_jobs}`\n")

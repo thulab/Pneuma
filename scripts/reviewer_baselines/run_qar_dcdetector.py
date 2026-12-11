@@ -33,9 +33,13 @@ from sklearn.metrics import (
 from torch.utils.data import DataLoader, Dataset
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_tsfile import experiment_input
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--raw-root", "--cache", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--dataset", required=True)
@@ -202,11 +206,11 @@ def main() -> None:
     sys.path.insert(0, str(source_root))
     from model.DCdetector import DCdetector  # pylint: disable=import-error,import-outside-toplevel
 
-    cache = np.load(args.cache, allow_pickle=False, mmap_mode="r")
+    cache = experiment_input(args.raw_root, args.dataset)
     x = cache["x"]
     labels = cache["labels"].astype(np.int64, copy=False)
-    sources = cache["sources"].astype(str) if "sources" in cache.files else np.arange(len(labels)).astype(str)
-    time_keys = cache["time_keys"].astype(np.int64, copy=False) if "time_keys" in cache.files else np.arange(len(labels), dtype=np.int64)
+    sources = cache["sources"].astype(str) if "sources" in cache else np.arange(len(labels)).astype(str)
+    time_keys = cache["time_keys"].astype(np.int64, copy=False) if "time_keys" in cache else np.arange(len(labels), dtype=np.int64)
     all_indices = np.arange(len(labels), dtype=np.int64)
     normal_train, normal_val, normal_test = ordered_split(all_indices[labels == 0], time_keys, sources)
     _, _, fault_test = ordered_split(all_indices[labels != 0], time_keys, sources)

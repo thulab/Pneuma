@@ -278,12 +278,9 @@ Use it with the benchmark repository:
 
 ```bash
 ZIP_PATH=/path/to/{args.output_zip.name} \\
-IOTDB_LIB=data/iotdb-2.0.2-lib \\
 DATASETS="{datasets}" \\
-bash scripts/reproduce/prepare_current_caches.sh
+bash scripts/reproduce/run_quickstart_smoke.sh
 ```
-
-Then run smoke or benchmark launchers from `scripts/reproduce/`.
 """
 
 

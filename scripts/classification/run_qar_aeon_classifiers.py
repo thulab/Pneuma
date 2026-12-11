@@ -90,8 +90,7 @@ def score_rows(y_true: np.ndarray, prediction: np.ndarray, probability: np.ndarr
 
 
 def run_one(args: argparse.Namespace, dataset: str) -> dict:
-    cache_path = args.compact_root / dataset / "qar_compact_shiftN80.npz"
-    x, y, keys, split_flags, meta = load_cache(cache_path)
+    x, y, keys, split_flags, meta = load_cache(args.raw_root, dataset)
     if split_flags is None:
         train_idx = split_indices_per_class(y, keys, "TRAIN")
         val_idx = split_indices_per_class(y, keys, "VAL")
@@ -162,7 +161,7 @@ def run_one(args: argparse.Namespace, dataset: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compact-root", type=Path, required=True)
+    parser.add_argument("--raw-root", "--compact-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", choices=["HIVE-COTE2", "InceptionTime"], required=True)

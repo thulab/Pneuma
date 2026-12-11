@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Build nested event-local W30/W50/W80/W100 caches.
-
-B777 has an explicit ``eventNN`` identifier in every positive filename.
-320-PRV does *not*: its tail and timestamp can support a reproducibility-only
-gap heuristic, but a time gap is not proof of a maintenance-event boundary.
-Strict 320-PRV builds therefore require a source-to-event manifest.  The old
-30-day inference can only be enabled explicitly and is labelled non-strict in
-the generated metadata.
-
-Event rank is computed on the raw conversion manifest before compact-cache
-filtering; a compact-cache positive is retained iff its raw rank to the event
-is <= W.  All normal samples and their original order are unchanged.
-"""
+"""Select event-local W30/W50/W80/W100 flight IDs for direct TsFile experiments."""
 
 from __future__ import annotations
 
@@ -21,11 +9,17 @@ import hashlib
 import json
 import os
 import re
+import sys
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from data_provider.pneuma_files import list_flights, qar_time_key_int
+from data_provider.pneuma_tsfile import read_pneuma
 
 
 DATASETS = ("320-PRV", "777-PRSOV")
@@ -87,32 +81,29 @@ def event_groups(
     prv_event_by_source: dict[str, str] | None = None,
     allow_prv_gap_inference: bool = False,
 ) -> tuple[dict[str, list[str]], str, bool]:
-    grouped: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
-    if dataset == "777-PRSOV":
+    grouped: dict[str, list[tuple[int | datetime, str]]] = defaultdict(list)
+    if prv_event_by_source is not None:
+        for source in sources:
+            key = source_key(source)
+            if key not in prv_event_by_source:
+                raise ValueError(f"{dataset}: missing event ID for {source}")
+            if re.fullmatch(r"sample_\d+\.tsfile", basename(source)):
+                order = qar_time_key_int(source)
+            else:
+                order = int(parse_datetime(source).strftime("%Y%m%d%H%M%S"))
+            grouped[prv_event_by_source[key]].append((order, source))
+        boundary_method = "explicit source-to-maintenance-event manifest"
+        semantically_strict = True
+    elif dataset == "777-PRSOV":
         for source in sources:
             match = EVENT_RE.search(source.replace("\\", "/"))
             if not match:
-                raise ValueError(f"777-PRSOV source lacks event id: {source}")
+                raise ValueError(f"777-PRSOV source lacks event id: {source}. Supply --b777-event-manifest.")
             grouped[f"event{int(match.group(1)):02d}"].append((parse_datetime(source), source))
         boundary_method = "explicit eventNN in released positive filename"
         semantically_strict = True
     elif dataset == "320-PRV":
-        if prv_event_by_source is not None:
-            missing = [
-                source for source in sources
-                if source_key(source) not in prv_event_by_source
-            ]
-            if missing:
-                raise ValueError(
-                    "320-PRV explicit event manifest is incomplete; "
-                    f"missing={len(missing)}, examples={missing[:5]}"
-                )
-            for source in sources:
-                event = prv_event_by_source[source_key(source)]
-                grouped[event].append((parse_datetime(source), source))
-            boundary_method = "explicit source-to-maintenance-event manifest"
-            semantically_strict = True
-        elif allow_prv_gap_inference:
+        if allow_prv_gap_inference:
             by_tail: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
             for source in sources:
                 match = TAIL_RE.search(basename(source))
@@ -161,13 +152,14 @@ def digest_sources(sources: np.ndarray, labels: np.ndarray) -> str:
 
 def build_dataset(
     dataset: str,
-    cache_path: Path,
-    stats_path: Path,
+    raw_root: Path,
+    stats_path: Path | None,
     output_root: Path,
     prv_event_by_source: dict[str, str] | None = None,
     allow_prv_gap_inference: bool = False,
 ) -> list[dict[str, object]]:
-    raw_sources = read_positive_manifest(stats_path)
+    raw_sources = (read_positive_manifest(stats_path) if stats_path else
+                   [f.source for f in list_flights(raw_root, dataset) if f.label == 1])
     groups, boundary_method, semantically_strict = event_groups(
         dataset,
         raw_sources,
@@ -187,8 +179,7 @@ def build_dataset(
     if duplicate_keys:
         raise ValueError(f"duplicate raw positive source keys: {duplicate_keys[:5]}")
 
-    with np.load(cache_path, allow_pickle=False) as loaded:
-        cache = {key: loaded[key] for key in loaded.files}
+    cache = read_pneuma(raw_root, dataset)
     labels = cache["labels"].astype(np.int64, copy=False)
     sources = cache["sources"].astype(str)
     positive = np.flatnonzero(labels == 1)
@@ -214,25 +205,15 @@ def build_dataset(
     for window in WINDOWS:
         keep = (labels == 0) | ((labels == 1) & (ranks <= window))
         indices = np.flatnonzero(keep)
-        out = {key: value[indices] if value.ndim and value.shape[0] == labels.shape[0] else value
-               for key, value in cache.items()}
-        out["event_ids"] = event_ids[indices]
-        out["flights_to_event_rank"] = ranks[indices]
-        out["raw_event_sizes"] = raw_event_sizes[indices]
-        out["annotation_window"] = np.array([window], dtype=np.int64)
-        out["annotation_method"] = np.array([
-            "event-local last-W raw flights; normals unchanged; raw rank precedes compact filtering"
-        ])
-        out["event_boundary_method"] = np.array([boundary_method])
-        out["semantically_strict_event_boundary"] = np.array(
-            [semantically_strict], dtype=np.bool_
-        )
-
         destination = output_root / f"W{window}" / dataset
         destination.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(destination / "qar_compact_shiftN80.npz", **out)
-
-        kept_labels = out["labels"].astype(int)
+        selection = destination / "flights.csv"
+        with selection.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["source", "label", "time_key", "event_id", "rank", "raw_event_size"])
+            for i in indices:
+                writer.writerow([sources[i], labels[i], cache["time_keys"][i], event_ids[i], ranks[i], raw_event_sizes[i]])
+        kept_labels = labels[indices]
         row = {
             "dataset": dataset,
             "window": window,
@@ -245,11 +226,11 @@ def build_dataset(
             "max_raw_event_size": int(max(map(len, groups.values()))),
             "event_boundary_method": boundary_method,
             "semantically_strict_event_boundary": semantically_strict,
-            "source_label_sha256": digest_sources(out["sources"], out["labels"]),
+            "source_label_sha256": digest_sources(sources[indices], kept_labels),
             "w100_matches_original_source_order": bool(
-                window != 100 or digest_sources(out["sources"], out["labels"]) == original_digest
+                window != 100 or digest_sources(sources[indices], kept_labels) == original_digest
             ),
-            "cache": str(destination / "qar_compact_shiftN80.npz"),
+            "selection": str(selection),
         }
         rows.append(row)
         (destination / "window_metadata.json").write_text(
@@ -261,8 +242,10 @@ def build_dataset(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compact-root", type=Path, required=True)
-    parser.add_argument("--raw-stats-root", type=Path, required=True)
+    parser.add_argument("--raw-root", type=Path, required=True)
+    parser.add_argument("--raw-stats-root", type=Path, help="Optional archived positive-flight manifest for exact historical ranking")
+    parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
+    parser.add_argument("--b777-event-manifest", type=Path, help="CSV mapping anonymized B777 flight IDs to maintenance events")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument(
         "--prv-event-manifest",
@@ -282,18 +265,19 @@ def main() -> None:
     )
 
     all_rows: list[dict[str, object]] = []
-    for dataset in DATASETS:
+    for dataset in args.datasets:
         all_rows.extend(build_dataset(
             dataset,
-            args.compact_root / dataset / "qar_compact_shiftN80.npz",
-            args.raw_stats_root / dataset / "tsfile_conversion_stats.tsv",
+            args.raw_root,
+            args.raw_stats_root / dataset / "tsfile_conversion_stats.tsv" if args.raw_stats_root else None,
             args.output_root,
-            prv_event_by_source=prv_event_by_source,
+            prv_event_by_source=(prv_event_by_source if dataset == "320-PRV" else
+                                 read_event_manifest(args.b777_event_manifest) if args.b777_event_manifest else None),
             allow_prv_gap_inference=args.allow_prv_gap_inference,
         ))
     args.output_root.mkdir(parents=True, exist_ok=True)
     fields = list(all_rows[0])
-    with (args.output_root / "window_cache_manifest.csv").open(
+    with (args.output_root / "window_selection_manifest.csv").open(
         "w", encoding="utf-8", newline=""
     ) as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)

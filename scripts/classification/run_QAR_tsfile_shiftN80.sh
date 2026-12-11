@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source scripts/reproduce/pneuma_input.sh
 
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-data}"
@@ -27,7 +28,6 @@ D_FF="${D_FF:-128}"
 E_LAYERS="${E_LAYERS:-3}"
 N_HEADS="${N_HEADS:-8}"
 SEQ_LEN="${SEQ_LEN:-2000}"
-COMPACT_ROOT="${COMPACT_ROOT:-${DATA_ROOT}/compact/classification}"
 CHECKPOINTS="${CHECKPOINTS:-./checkpoints/classification/${RUN_TAG}}"
 LOG_DIR="${LOG_DIR:-./logs/classification/${RUN_TAG}}"
 SUMMARY_FILE="${SUMMARY_FILE:-${LOG_DIR}/summary.tsv}"
@@ -66,12 +66,7 @@ fi
 
 failures=0
 for dataset in ${DATASETS}; do
-  root_path="${COMPACT_ROOT}/${dataset}/"
-  cache_path="${root_path}/qar_compact_shiftN80.npz"
-  if [[ ! -f "${cache_path}" ]]; then
-    echo "Missing compact cache: ${cache_path}" >&2
-    exit 1
-  fi
+  pneuma_input "${dataset}" "${PYTHON}"
 
   for model in ${MODELS}; do
     des="${RUN_TAG}_${dataset}_${model}"
@@ -83,7 +78,7 @@ for dataset in ${DATASETS}; do
     "${PYTHON}" -u run.py \
       --task_name classification \
       --is_training 1 \
-      --root_path "${root_path}" \
+      "${input_args[@]}" \
       --qar_split_strategy "${QAR_SPLIT_STRATEGY}" \
       --qar_split_boundary "${SPLIT_BOUNDARY}" \
       --model_id "${model_id}" \
