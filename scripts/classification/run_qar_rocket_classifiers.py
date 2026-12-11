@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from data_provider.pneuma_tsfile import experiment_input
+from data_provider.pneuma_tsfile import read_pneuma
 from utils.engineering_metrics import binary_metrics_at_recall, binary_metrics_at_threshold
 from utils.benchmark_metrics import precision_at_recall
 
@@ -113,7 +113,7 @@ def split_indices_by_flags(split_flags: np.ndarray, flag: str, keys: np.ndarray)
 
 
 def load_cache(root: Path, dataset: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
-    cache = experiment_input(root, dataset)
+    cache = read_pneuma(root, dataset)
     x = cache["x"].astype(np.float32, copy=False)
     y = cache["labels"].astype(np.int64, copy=False)
     if "time_keys" in cache:
@@ -326,7 +326,7 @@ def parse_list(text: str, default: Iterable[str]) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", "--compact_root", type=Path, default=Path("data/pneuma"))
+    parser.add_argument("--raw-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--models", default="MiniROCKET MultiROCKET")
     parser.add_argument("--output_dir", type=Path, default=Path("experiment_artifacts/QAR_benchmark_matrix_20260714/rocket_classification"))

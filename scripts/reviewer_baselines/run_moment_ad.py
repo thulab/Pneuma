@@ -25,7 +25,7 @@ PROJECT_ROOT = SCRIPT_DIR.parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_provider.pneuma_tsfile import experiment_input
+from data_provider.pneuma_tsfile import read_pneuma
 from scripts.reviewer_baselines.common import (  # noqa: E402
     DATASETS,
     parse_list,
@@ -86,7 +86,7 @@ def score_flights(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", "--cache-root", type=Path, default=Path("data/pneuma"))
+    parser.add_argument("--raw-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", default="AutonLab/MOMENT-1-large")
@@ -121,7 +121,7 @@ def main() -> None:
     for dataset in parse_list(args.datasets):
         dataset_started = time.time()
         path = args.raw_root
-        archive = experiment_input(path, dataset)
+        archive = read_pneuma(path, dataset)
         x = np.asarray(archive["x"], dtype=np.float32)
         labels = np.asarray(archive["labels"], dtype=np.int64)
         mask = (

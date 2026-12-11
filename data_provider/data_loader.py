@@ -1,15 +1,13 @@
 import os
 import numpy as np
 import pandas as pd
-import glob
 import torch
 from torch.utils.data import Dataset, DataLoader
 from sklearn.preprocessing import StandardScaler
 from utils.timefeatures import time_features
 from utils.qar_labels import CLASS_LABELS
 from data_provider.pneuma_files import pneuma_subset, qar_time_sort_key, qar_time_key_int
-from data_provider.pneuma_tsfile import read_pneuma, read_npz, select_channel
-from pathlib import Path
+from data_provider.pneuma_tsfile import read_pneuma
 from data_provider.m4 import M4Dataset, M4Meta
 from data_provider.uea import subsample, interpolate_missing, Normalizer
 import warnings
@@ -856,46 +854,36 @@ class UEAloader(Dataset):
         return len(self.all_IDs)
 
 
+def _pneuma_input(args, root_path, forecast=False):
+    subset = pneuma_subset(args, root_path)
+    if not subset:
+        raise ValueError("Specify --pneuma_subset for a Pneuma ZIP or a directory containing multiple subsets.")
+    return read_pneuma(
+        root_path, subset,
+        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else None,
+        history=getattr(args, 'pneuma_history', 0) if forecast else 0,
+        channel=getattr(args, 'pneuma_channel', None) if forecast else None,
+        normal_history=getattr(args, 'pneuma_normal_history', False),
+        max_per_class=getattr(args, 'pneuma_max_per_class', 0),
+        selection=getattr(args, 'pneuma_selection', None),
+    )
+
+
 class QARFlightDataset(Dataset):
-    """
-    二分类 QAR 航班时序数据集（按文件夹组织类别: root_path/{normal,fault_warning}/*.csv）。
+    """One transition-aligned Apache TsFile sequence and warning label per flight."""
 
-    每个样本为一次航班。利用 FLIGHT_PHASE 列定位两个飞行阶段切换点，
-    截取固定两段并拼接成原始长度 2000 的序列：
-        - 段A: FLIGHT_PHASE 从 2->3 的切换点(阶段3首行 t), 前300 + 后700 = 1000
-        - 段B: FLIGHT_PHASE 从 12->13 的切换点(阶段13首行 j), 前1000       = 1000
-        原始拼接长度 RAW_SEQ_LEN = 2000
-    越界或缺失的片段用 0 填充, 同时生成 (2000,) 的 mask(1=真实数据, 0=填充)。
-
-    随后在 mask>0 的有效行上做逐样本标准化(归一化), 再对 2000 行做
-    分桶随机保序降采样到 SEQ_LEN(=200)：2000 分成 200 个桶(每桶 10 行),
-    每桶在 mask>0 行内随机选 1 行, 按桶顺序拼接。train/vali/test 全部
-    随机降采样(同一文件每个 epoch 看到不同采样点, 起数据增强作用)。
-
-    特征列为除 Time / FLIGHT_PHASE 之外的所有列。
-
-    为兼容 exp/exp_classification.py::_build_model, 暴露:
-        max_seq_len  -> args.seq_len  (现为降采样后长度 SEQ_LEN = 200)
-        feature_df   -> args.enc_in (取 .shape[1])
-        class_names  -> args.num_class (取 len)
-    """
-
-    PHASE_COL = 'FLIGHT_PHASE'
-    # 段A / 段B 原始窗口（恢复注释值）
-    SEG_A_PRE   = 30          # 2->3 前取
-    SEG_A_POST  = 70          # 2->3 后取
-    SEG_A_LEN   = SEG_A_PRE + SEG_A_POST   # 1000
-    SEG_B_PRE   = 0         # 12->13 前取 取零的话是放弃了降落阶段的选择
-    SEG_B_LEN   = SEG_B_PRE                  # 1000
-    RAW_SEQ_LEN = SEG_A_LEN + SEG_B_LEN     # 2000  原始拼接长度
-    # 降采样
-    SEQ_LEN        = RAW_SEQ_LEN                        # 降采样后长度（= max_seq_len，传给模型）
-    BUCKET_WIDTH   = RAW_SEQ_LEN // SEQ_LEN     # 10    每桶行数
-    PHASE_A = (2, 3)
-    PHASE_B = (12, 13)
-    SPLIT_RATIO = 0.8
     SPLIT_RATIOS = (0.7, 0.1, 0.2)
-    DROP_COLS = ('Time', 'FLIGHT_PHASE')
+
+    @classmethod
+    def _split_bounds(cls, n):
+        boundary = os.environ.get('QAR_SPLIT_BOUNDARY', 'legacy_float')
+        if boundary == 'integer':
+            return n * 7 // 10, n * 8 // 10
+        train_ratio, val_ratio, _ = cls.SPLIT_RATIOS
+        train_end = int(n * train_ratio)
+        if boundary == 'floor_sum':
+            return train_end, train_end + int(n * val_ratio)
+        return train_end, int(n * (train_ratio + val_ratio))
 
     @classmethod
     def _split_by_flag(cls, items, flag, key_fn=None):
@@ -904,12 +892,7 @@ class QARFlightDataset(Dataset):
         items = list(items)
         if key_fn is not None:
             items = sorted(items, key=key_fn)
-        n = len(items)
-        train_end = int(n * cls.SPLIT_RATIOS[0])
-        val_end = int(n * (cls.SPLIT_RATIOS[0] + cls.SPLIT_RATIOS[1]))
-        if os.environ.get('QAR_SPLIT_BOUNDARY', 'legacy_float') == 'integer':
-            train_end = n * 7 // 10
-            val_end = n * 8 // 10
+        train_end, val_end = cls._split_bounds(len(items))
         if flag == 'TRAIN':
             return items[:train_end]
         if flag in ('VAL', 'VALI', 'VALID', 'VALIDATION'):
@@ -928,11 +911,7 @@ class QARFlightDataset(Dataset):
             return 0, 0
         if n == 2:
             return 1, 1
-        train_end = int(n * cls.SPLIT_RATIOS[0])
-        val_end = int(n * (cls.SPLIT_RATIOS[0] + cls.SPLIT_RATIOS[1]))
-        if os.environ.get('QAR_SPLIT_BOUNDARY', 'legacy_float') == 'integer':
-            train_end = n * 7 // 10
-            val_end = n * 8 // 10
+        train_end, val_end = cls._split_bounds(n)
         train_end = max(1, min(train_end, n - 2))
         val_end = max(train_end + 1, min(val_end, n - 1))
         return train_end, val_end
@@ -971,270 +950,37 @@ class QARFlightDataset(Dataset):
             selected = sorted(selected, key=key_fn)
         return selected
 
-    def __init__(self, args, root_path, flag='TRAIN'):
-        self.args = args
-        self.root_path = root_path
-        self.flag = str(flag).upper()
-
-        # 按固定标签顺序扫描类别目录
-        self.class_names = sorted(
-            [d for d in os.listdir(root_path)
-             if d in CLASS_LABELS and os.path.isdir(os.path.join(root_path, d))],
-            key=CLASS_LABELS.__getitem__
-        )
-
-        # 收集每个类别下的 CSV 文件并排序
-        files_per_class = {}
-        for cls in self.class_names:
-            files = sorted(glob.glob(os.path.join(root_path, cls, '*.csv')))
-            files_per_class[cls] = files
-        self.files_per_class = files_per_class
-
-        # 由首个 CSV 表头推断特征列（排除 Time / FLIGHT_PHASE）
-        first_file = files_per_class[self.class_names[0]][0]
-        header = pd.read_csv(first_file, nrows=0).columns.tolist()
-        self.feature_cols = [c for c in header if c not in self.DROP_COLS]
-
-        # 按类别内排序做 8:2 切分，保持类别平衡且无时间穿越
-        self.samples = []  # list of (filepath, label_int)
-        all_samples = []
-        for cls in self.class_names:
-            label = CLASS_LABELS[cls]
-            for f in files_per_class[cls]:
-                all_samples.append((f, label))
-        split_strategy = getattr(args, 'qar_split_strategy', 'chrono')
-        if split_strategy == 'per_class_chrono':
-            self.samples = self._split_by_flag_per_class(
-                all_samples,
-                self.flag,
-                label_fn=lambda item: item[1],
-                key_fn=lambda item: qar_time_sort_key(item[0]),
-            )
-        else:
-            self.samples = self._split_by_flag(
-                all_samples,
-                self.flag,
-                key_fn=lambda item: qar_time_sort_key(item[0]),
-            )
-
-        # 兼容 _build_model 所需属性
-        self.max_seq_len = self.SEQ_LEN
-        self.feature_df = pd.DataFrame(columns=self.feature_cols)
-
-        print('{} samples: {}'.format(self.flag, len(self.samples)))
-
-    @staticmethod
-    def _find_transition(phase, fr, to):
-        """返回 phase 中首次出现 "前一行==fr 且 当前行==to" 的索引(即 'to' 首行), 否则 None。"""
-        if phase.shape[0] < 2:
-            return None
-        hits = np.flatnonzero((phase[:-1] == fr) & (phase[1:] == to))
-        if hits.size == 0:
-            return None
-        return int(hits[0] + 1)
-
-    @staticmethod
-    def _window(feat, start, end, L):
-        """从 feat(T,C) 取 [start,end) 共 L 行; 越界部分补 0, 返回 (out[L,C], mask[L])。"""
-        T = feat.shape[0]
-        out = np.zeros((L, feat.shape[1]), dtype=np.float32)
-        m = np.zeros(L, dtype=np.float32)
-        s = max(start, 0)
-        e = min(end, T)
-        if e > s:
-            ds = s - start
-            de = ds + (e - s)
-            out[ds:de] = feat[s:e]
-            m[ds:de] = 1.0
-        return out, m
-
-    @staticmethod
-    def _instance_norm(x, mask):
-        """逐样本标准化: 仅在 mask>0 的有效行上计算均值方差, 填充行保持 0。"""
-        valid = mask > 0
-        x_norm = np.zeros_like(x)
-        if valid.sum() > 1:
-            mu = x[valid].mean(axis=0)
-            sigma = x[valid].std(axis=0) + 1e-5
-            x_norm[valid] = (x[valid] - mu) / sigma
-        return x_norm
-
-    @staticmethod
-    def _bucket_random_downsample(x, mask, target_len):
-        """
-        分桶随机保序降采样: x(L, C) -> out(target_len, C), out_mask(target_len)
-        L 行分成 target_len 个连续桶(每桶 L//target_len 行), 每桶在 mask>0 的有效行里随机选 1 行;
-        整桶 padding 时取 0 向量并 mask=0。保留时间顺序。
-        """
-        L = x.shape[0]
-        bw = L // target_len
-        out = np.zeros((target_len, x.shape[1]), dtype=np.float32)
-        out_mask = np.zeros(target_len, dtype=np.float32)
-        for i in range(target_len):
-            s, e = i * bw, (i + 1) * bw
-            bucket_m = mask[s:e]
-            valid = np.flatnonzero(bucket_m > 0)
-            if valid.size > 0:
-                pick = valid[np.random.randint(valid.size)]
-                out[i] = x[s + pick]
-                out_mask[i] = 1.0
-        return out, out_mask
-
-    def __getitem__(self, idx):
-        filepath, label = self.samples[idx]
-        df = pd.read_csv(filepath)
-        # 补空值：CSV 中可能存在 NaN，统一填 0，避免 NaN 进入特征数组污染归一化统计量。
-        # FLIGHT_PHASE 的 NaN 也会变 0，不会匹配任何 fr->to 切换点(_find_transition 安全)。
-        df = df.fillna(0.0)
-        feat = df[self.feature_cols].to_numpy(dtype=np.float32)   # (T, C)
-        phase = df[self.PHASE_COL].to_numpy(dtype=np.int64)       # (T,)
-
-        # 段A: 2->3
-        t = self._find_transition(phase, *self.PHASE_A)
-        if t is not None:
-            segA, mA = self._window(feat, t - self.SEG_A_PRE, t + self.SEG_A_POST, self.SEG_A_LEN)
-        else:
-            segA = np.zeros((self.SEG_A_LEN, feat.shape[1]), dtype=np.float32)
-            mA = np.zeros(self.SEG_A_LEN, dtype=np.float32)
-
-        # 段B: 12->13
-        j = self._find_transition(phase, *self.PHASE_B)
-        if j is not None:
-            segB, mB = self._window(feat, j - self.SEG_B_PRE, j, self.SEG_B_LEN)
-        else:
-            segB = np.zeros((self.SEG_B_LEN, feat.shape[1]), dtype=np.float32)
-            mB = np.zeros(self.SEG_B_LEN, dtype=np.float32)
-
-        # 拼接 -> 归一化(在 2000 行 mask>0 上算统计量) -> 分桶随机降采样到 200
-        x = np.concatenate([segA, segB], axis=0)       # (2000, C)
-        mask = np.concatenate([mA, mB], axis=0)         # (2000,)
-        x = self._instance_norm(x, mask)
-        # x, mask = self._bucket_random_downsample(x, mask, self.SEQ_LEN)  # (200, C),(200,)
-
-        return (torch.from_numpy(x),
-                torch.tensor([label], dtype=torch.long),
-                torch.from_numpy(mask))
-
-    def __len__(self):
-        return len(self.samples)
-
-
-def _pneuma_input(args, root_path, subset, forecast=False):
-    return read_pneuma(
-        root_path, subset,
-        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else None,
-        history=getattr(args, 'pneuma_history', 0) if forecast else 0,
-        channel=getattr(args, 'pneuma_channel', None) if forecast else None,
-        normal_history=getattr(args, 'pneuma_normal_history', False),
-        max_per_class=getattr(args, 'pneuma_max_per_class', 0),
-        selection=getattr(args, 'pneuma_selection', None),
-    )
-
-
-def _flight_input(args, root_path, data_path, forecast=False):
-    subset = pneuma_subset(args, root_path)
-    if subset:
-        return str(root_path), _pneuma_input(args, root_path, subset, forecast)
-    path = Path(root_path) / data_path
-    if not path.is_file():
-        path = Path(root_path) / 'qar_compact_shiftN80.npz'
-    if not path.is_file():
-        raise FileNotFoundError(f'No saved input at {path}. For raw TsFiles pass --pneuma_subset and --root_path.')
-    batch = read_npz(path)
-    if forecast:
-        batch = select_channel(batch, getattr(args, "pneuma_channel", None))
-    return str(path), batch
-
-
-class QARFlightDatasetShift(QARFlightDataset):
-    """
-    在 QARFlightDataset 基础上, 对 FLIGHT_PHASE 2->3 切换点(段A)施加可配置偏移量。
-
-    用途: 数据增强 / 切换点位置敏感性分析。例如:
-        shift_a = -100 -> 切换点向前移 100 行(段A 窗口整体前移)
-        shift_a = +100 -> 切换点向后移 100 行(段A 窗口整体后移)
-        shift_a = [-100, 100] -> 每个 epoch 在 [-100, 100] 内随机采样偏移(数据增强)
-
-    偏移语义: 实际窗口中心 = 原切换点 t + shift; 越界部分仍由 _window 补 0 且 mask=0,
-    无越界风险。段B(12->13) 不做偏移, 行为与父类一致。
-
-    参数来源(优先级从高到低):
-        1) 构造参数 shift_a
-        2) args.phase_a_shift (int 或 [min, max])
-        3) 默认 0 (等同父类行为)
-    """
-
     def __init__(self, args, root_path, flag='TRAIN', shift_a=None):
         if shift_a is None:
             shift_a = getattr(args, 'phase_a_shift', 0)
         self.shift_a = self._parse_shift(shift_a)
-        self._using_compact_cache = False
-
-        subset = pneuma_subset(args, root_path)
-        if subset and (not isinstance(self.shift_a, int) or self.shift_a not in (0, -80)):
+        if not isinstance(self.shift_a, int) or self.shift_a not in (0, -80):
             raise ValueError('Pneuma TsFiles use the fixed phase anchors from the release. Use the default phase setting.')
-        if isinstance(self.shift_a, int):
-            shift_tag = 'N{}'.format(abs(self.shift_a)) if self.shift_a < 0 else 'P{}'.format(self.shift_a)
-            cache_path = os.path.join(root_path, 'qar_compact_shift{}.npz'.format(shift_tag))
-            if subset or os.path.isfile(cache_path):
-                if subset:
-                    cache_path = str(root_path)
-                    cache = _pneuma_input(args, root_path, subset)
-                else:
-                    cache = read_npz(cache_path)
-                    if int(cache['phase_a_shift'][0]) != self.shift_a:
-                        raise ValueError(f'Phase shift mismatch in {cache_path}: expected {self.shift_a}')
 
-                self.args = args
-                self.root_path = root_path
-                self.flag = str(flag).upper()
-                self._compact_x = cache['x']
-                self._compact_mask = cache['mask']
-                self._compact_labels = cache['labels'].astype(np.int64, copy=False)
-                self.class_names = cache['class_names'].astype(str).tolist()
-                self.feature_cols = cache['feature_cols'].astype(str).tolist()
-                self.max_seq_len = int(self._compact_x.shape[1])
-                self.feature_df = pd.DataFrame(columns=self.feature_cols)
+        batch = _pneuma_input(args, root_path)
+        self.args = args
+        self.root_path = root_path
+        self.flag = str(flag).upper()
+        self._x = batch['x']
+        self._mask = batch['mask']
+        # Exp_Classification uses these labels to compute training-split class weights.
+        self._compact_labels = batch['labels']
+        self.class_names = batch['class_names'].tolist()
+        self.feature_cols = batch['feature_cols'].tolist()
+        self.max_seq_len = self._x.shape[1]
+        self.feature_df = pd.DataFrame(columns=self.feature_cols)
+        sources, times = batch['sources'], batch['time_keys']
+        indices = np.arange(len(self._compact_labels))
 
-                if 'sources' in cache:
-                    self._compact_sources = cache['sources'].astype(str)
-                else:
-                    self._compact_sources = np.asarray([str(i) for i in range(self._compact_labels.shape[0])])
-                if 'time_keys' in cache:
-                    self._compact_time_keys = cache['time_keys'].astype(np.int64, copy=False)
-                else:
-                    self._compact_time_keys = np.asarray(
-                        [qar_time_key_int(src) for src in self._compact_sources],
-                        dtype=np.int64,
-                    )
+        def time_order(i):
+            return int(times[i]), str(sources[i]), int(i)
 
-                all_indices = np.arange(self._compact_labels.shape[0], dtype=np.int64)
-                split_strategy = getattr(args, 'qar_split_strategy', 'chrono')
-                if split_strategy == 'per_class_chrono':
-                    self.samples = self._split_by_flag_per_class(
-                        all_indices,
-                        self.flag,
-                        label_fn=lambda i: int(self._compact_labels[int(i)]),
-                        key_fn=lambda i: (int(self._compact_time_keys[int(i)]), str(self._compact_sources[int(i)]), int(i)),
-                    )
-                else:
-                    self.samples = self._split_by_flag(
-                        all_indices,
-                        self.flag,
-                        key_fn=lambda i: (int(self._compact_time_keys[int(i)]), str(self._compact_sources[int(i)]), int(i)),
-                    )
-                self._using_compact_cache = True
-                if self.samples:
-                    first_i = int(self.samples[0])
-                    last_i = int(self.samples[-1])
-                    print('{} samples: {} (QAR input: {}, time_range={}..{})'.format(
-                        self.flag, len(self.samples), cache_path,
-                        int(self._compact_time_keys[first_i]), int(self._compact_time_keys[last_i])))
-                else:
-                    print('{} samples: 0 (QAR input: {})'.format(self.flag, cache_path))
-                return
-
-        super().__init__(args, root_path, flag=flag)
+        if getattr(args, 'qar_split_strategy', 'chrono') == 'per_class_chrono':
+            self.samples = self._split_by_flag_per_class(
+                indices, self.flag, label_fn=self._compact_labels.__getitem__, key_fn=time_order)
+        else:
+            self.samples = self._split_by_flag(indices, self.flag, key_fn=time_order)
+        print(f'{self.flag} samples: {len(self.samples)} (QAR input: {root_path})')
 
     @staticmethod
     def _parse_shift(sa):
@@ -1249,70 +995,20 @@ class QARFlightDatasetShift(QARFlightDataset):
             return int(float(sa))
         return sa
 
-    def _sample_shift_a(self):
-        """返回本次段A偏移量。int -> 固定; list/tuple -> 区间内随机。"""
-        sa = self.shift_a
-        if isinstance(sa, (list, tuple, np.ndarray)):
-            if len(sa) == 1:
-                return int(sa[0])
-            return int(np.random.randint(int(sa[0]), int(sa[1]) + 1))
-        return int(sa)
-
     def __getitem__(self, idx):
-        if self._using_compact_cache:
-            cache_idx = self.samples[idx]
-            return (
-                torch.from_numpy(self._compact_x[cache_idx]),
-                torch.tensor([self._compact_labels[cache_idx]], dtype=torch.long),
-                torch.from_numpy(self._compact_mask[cache_idx]),
-            )
-
-        filepath, label = self.samples[idx]
-        df = pd.read_csv(filepath)
-        def linear_fill_single_zero(series):
-            """
-            填充pandas Series中孤立的零值，使用前后值的线性插值。
-            假设零值单个出现，并且不在序列边界。
-            """
-            values = series.to_numpy(copy=True)
-            for i in range(1, len(values) - 1):
-                if values[i] == 0 and values[i - 1] != 0 and values[i + 1] != 0:
-                    values[i] = (values[i - 1] + values[i + 1]) / 2
-            return pd.Series(values, index=series.index, name=series.name)
-        df['N21'] = linear_fill_single_zero(df['N21'])
-        df['N22'] = linear_fill_single_zero(df['N22'])
-        df = df.fillna(0.0)
-        feat = df[self.feature_cols].to_numpy(dtype=np.float32)   # (T, C)
-        phase = df[self.PHASE_COL].to_numpy(dtype=np.int64)       # (T,)
-
-        # 段A: 2->3 (施加偏移)
-        t = self._find_transition(phase, *self.PHASE_A)
-        if t is not None:
-            t = t + self._sample_shift_a()
-            segA, mA = self._window(feat, t - self.SEG_A_PRE, t + self.SEG_A_POST, self.SEG_A_LEN)
-        else:
-            segA = np.zeros((self.SEG_A_LEN, feat.shape[1]), dtype=np.float32)
-            mA = np.zeros(self.SEG_A_LEN, dtype=np.float32)
-
-        # 段B: 12->13 (不偏移)
-        j = self._find_transition(phase, *self.PHASE_B)
-        if j is not None:
-            segB, mB = self._window(feat, j - self.SEG_B_PRE, j, self.SEG_B_LEN)
-        else:
-            segB = np.zeros((self.SEG_B_LEN, feat.shape[1]), dtype=np.float32)
-            mB = np.zeros(self.SEG_B_LEN, dtype=np.float32)
-
-        # 拼接 -> 归一化
-        x = np.concatenate([segA, segB], axis=0)       # (2000, C)
-        mask = np.concatenate([mA, mB], axis=0)         # (2000,)
-        x = self._instance_norm(x, mask)
-
-        return (torch.from_numpy(x),
-                torch.tensor([label], dtype=torch.long),
-                torch.from_numpy(mask))
+        row = self.samples[idx]
+        return (
+            torch.from_numpy(self._x[row]),
+            torch.tensor([self._compact_labels[row]], dtype=torch.long),
+            torch.from_numpy(self._mask[row]),
+        )
 
     def __len__(self):
         return len(self.samples)
+
+
+# Both public classification dataset names use the same release windows.
+QARFlightDatasetShift = QARFlightDataset
 
 
 class QARCompactAnomalyDataset(Dataset):
@@ -1352,12 +1048,12 @@ class QARCompactAnomalyDataset(Dataset):
             raise ValueError(
                 'QARCompactAnomalyDataset flag must be train/val/threshold/test, got {}'.format(flag))
 
-        data_path = getattr(args, 'data_path', 'qar_compact_shiftN80.npz')
-        cache_path, cache = _flight_input(args, root_path, data_path, forecast=False)
+        cache_path = str(root_path)
+        cache = _pneuma_input(args, root_path)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        self._x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        self._x = x
         self._labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
         if 'mask' in cache:
             self._mask = np.asarray(cache['mask'], dtype=np.float32)
@@ -1482,7 +1178,7 @@ class QARCompactForecastDataset(Dataset):
     SPLIT_RATIOS = (0.7, 0.1, 0.2)
 
     def __init__(self, args, root_path, flag='train', size=None,
-                 features='M', data_path='qar_compact_shiftN80.npz',
+                 features='M', data_path=None,
                  target='OT', scale=False, timeenc=1, freq='h', seasonal_patterns=None):
         if size is None:
             self.seq_len = 60
@@ -1503,11 +1199,11 @@ class QARCompactForecastDataset(Dataset):
         if self.flag not in ('train', 'val', 'test'):
             raise ValueError('QARCompactForecastDataset flag must be train/val/test, got {}'.format(flag))
 
-        cache_path, cache = _flight_input(args, root_path, data_path, forecast=True)
+        cache_path = str(root_path)
+        cache = _pneuma_input(args, root_path, forecast=True)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
 
         labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
         if 'mask' in cache:
@@ -1625,7 +1321,7 @@ class QARForecastAnomalyDataset(Dataset):
     SPLIT_RATIOS = (0.7, 0.1, 0.2)
 
     def __init__(self, args, root_path, flag='train', size=None,
-                 features='M', data_path='qar_compact_shiftN80.npz',
+                 features='M', data_path=None,
                  target='OT', scale=False, timeenc=1, freq='h', seasonal_patterns=None):
         if size is None:
             self.seq_len = 60
@@ -1650,11 +1346,11 @@ class QARForecastAnomalyDataset(Dataset):
         self.timeenc = timeenc
         self.freq = freq
 
-        cache_path, cache = _flight_input(args, root_path, data_path, forecast=True)
+        cache_path = str(root_path)
+        cache = _pneuma_input(args, root_path, forecast=True)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
-        x = x if pneuma_subset(args, root_path) else np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
         labels = cache['labels'].astype(np.int64, copy=False) if 'labels' in cache else np.zeros(x.shape[0], dtype=np.int64)
         mask = np.asarray(cache['mask'], dtype=np.float32) if 'mask' in cache else np.ones(x.shape[:2], dtype=np.float32)
 

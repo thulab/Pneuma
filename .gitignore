@@ -186,7 +186,7 @@ environment.txt
 /tmp_external_models/
 
 # Local smoke logs/checkpoints produced by the public examples.
-/examples/qar_context60/outputs/tslib_smoke/
+/examples/qar_context60/outputs/
 
 # Credentials and private release/audit artifacts must never be published.
 id_rsa

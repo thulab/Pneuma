@@ -116,47 +116,25 @@ class SubsetNamingTests(unittest.TestCase):
                 shuffled, flag, label_fn=lambda s: {'normal': 0, 'fault_warning': 1}[s.split('/')[2]], key_fn=qar_time_key_int)
             self.assertEqual(actual, sorted(expected, key=qar_time_key_int))
 
-    def test_csv_archive_parts_keep_subset_names(self):
-        prepare = load_script('csv_subset_archives', 'tools/prepare/prepare_qar_compact_from_zips.py')
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / '320-PRV-normal.zip'
-            with zipfile.ZipFile(archive, 'w') as output:
-                output.writestr('normal/flight.csv', 'Time,FLIGHT_PHASE,N21\n0,2,1\n')
-            self.assertEqual(prepare.dataset_name_for_zip(archive), '320-PRV')
-            archive = Path(directory) / '320-LOW.zip'
-            with zipfile.ZipFile(archive, 'w') as output:
-                for label in ['normal', 'fault_warning']:
-                    output.writestr(f'{label}/flight.csv', 'Time,FLIGHT_PHASE,N21\n0,2,1\n')
-            self.assertEqual(prepare.dataset_name_for_zip(archive), '320-LOW')
+    def test_native_classification_splits_cover_each_flight_once(self):
+        from data_provider.data_factory import data_dict
 
-    def test_named_csv_directories_keep_targets_and_splits(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            expected = {}
-            for class_name, target in [('normal', 0), ('fault_warning', 1)]:
-                folder = root / class_name
-                folder.mkdir()
-                for index in range(20):
-                    path = folder / f'flight_{index:06d}.csv'
-                    path.write_text('Time,FLIGHT_PHASE,N21,N22\n0,2,1,2\n1,3,2,3\n')
-                    expected[str(path)] = target
-            (root / '.cache').mkdir()
-            partitions = []
-            for flag in ['TRAIN', 'VAL', 'TEST']:
-                dataset = QARFlightDataset(
-                    SimpleNamespace(qar_split_strategy='per_class_chrono'), str(root), flag=flag)
-                self.assertEqual(dataset.class_names, ['normal', 'fault_warning'])
-                self.assertTrue(dataset.samples)
-                for path, target in dataset.samples:
-                    self.assertEqual(target, expected[path])
-                partitions.append({path for path, _ in dataset.samples})
-            self.assertEqual(set.union(*partitions), set(expected))
-            for index, partition in enumerate(partitions):
-                for other in partitions[index + 1:]:
-                    self.assertTrue(partition.isdisjoint(other))
+        archive = ROOT / 'examples/qar_context60/data/synthetic_flights.zip'
+        args = SimpleNamespace(pneuma_subset='320-DIFF', qar_split_strategy='per_class_chrono')
+        self.assertIs(data_dict['QAR'], data_dict['QAR_shift'])
+        partitions = []
+        for flag in ('TRAIN', 'VAL', 'TEST'):
+            dataset = QARFlightDataset(args, archive, flag=flag)
+            self.assertEqual(dataset.class_names, ['normal', 'fault_warning'])
+            self.assertEqual(set(dataset._compact_labels[dataset.samples]), {0, 1})
+            for i, row in enumerate(dataset.samples):
+                sequence, label, mask = dataset[i]
+                self.assertEqual(sequence.shape[0], len(mask))
+                self.assertEqual(label.item(), dataset._compact_labels[row])
+            partitions.append(set(dataset.samples))
+        self.assertEqual(set.union(*partitions), set(range(24)))
+        self.assertEqual(sum(map(len, partitions)), 24)
 
-
-class ProtocolTests(unittest.TestCase):
     def test_seed_repeats_and_changes_initialization(self):
         def sample(seed):
             seed_everything(seed)
@@ -171,6 +149,11 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(QARFlightDataset._split_bounds_keep_test(10), (7, 8))
         with patch.dict(os.environ, QAR_SPLIT_BOUNDARY='legacy_float'):
             self.assertEqual(QARFlightDataset._split_bounds_keep_test(20), (14, 15))
+        with patch.dict(os.environ, QAR_SPLIT_BOUNDARY='floor_sum'):
+            # Hist5 at the first 320-DIFF anchor has 6,179 normal and 1,067 warning targets.
+            sizes = (6179, 1067)
+            test_counts = [n - QARFlightDataset._split_bounds_keep_test(n)[1] for n in sizes]
+            self.assertEqual(sum(test_counts), 1452)
 
     def test_a321_weav_preprocessing_mode(self):
         self.assertEqual(window_spec('321-WEAV'), window_spec('320-DIFF'))
@@ -200,25 +183,28 @@ class ProtocolTests(unittest.TestCase):
                 f'    os.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n'
             )
             python.chmod(0o755)
-            for dataset, length, override in [('321-WEAV', 2235, None),
-                                               ('787-CAC', 2920, None),
-                                               ('787-CAC', 2920, '80')]:
-                with self.subTest(dataset=dataset, override=override):
-                    cache = directory / 'compact' / dataset
-                    cache.mkdir(parents=True, exist_ok=True)
-                    np.savez_compressed(cache / 'qar_compact_shiftN80.npz',
-                                        x=np.zeros((2, length, 2), dtype=np.float32))
+            generic = 'scripts/anomaly_detection/run_QAR_anomaly_shiftN80.sh'
+            paper = 'scripts/reproduce/run_current_anomaly.sh'
+            for launcher, dataset, length, override in [(generic, '321-WEAV', 2235, None),
+                                                         (generic, '787-CAC', 2920, None),
+                                                         (paper, '320-DIFF', 200, None),
+                                                         (paper, '787-CAC', 2920, '80')]:
+                with self.subTest(launcher=launcher, dataset=dataset, override=override):
+                    data = ROOT / 'examples/qar_context60/data/synthetic_flights.zip'
                     env = os.environ.copy()
                     env.pop('SEQ_LEN', None)
-                    env.update(PROJECT_ROOT=str(ROOT), COMPACT_ROOT=str(directory / 'compact'),
+                    env.pop('RAW_ROOT', None)
+                    env.update(PROJECT_ROOT=str(ROOT), ZIP_PATH=str(data),
                                DATASETS=dataset, MODELS='DLinear', PYTHON_BIN=str(python),
                                SUMMARY_DIR=str(directory / 'logs'), CHECKPOINTS=str(directory / 'checkpoints'),
                                PNEUMA_TEST_ARGUMENTS=str(capture))
                     if override is not None:
                         env['SEQ_LEN'] = override
-                    subprocess.run(['bash', str(ROOT / 'scripts/anomaly_detection/run_QAR_anomaly_shiftN80.sh')],
+                    subprocess.run(['bash', str(ROOT / launcher)],
                                    cwd=ROOT, env=env, check=True, capture_output=True, text=True)
                     arguments = json.loads(capture.read_text())
+                    self.assertEqual(arguments[arguments.index('--root_path') + 1], str(data))
+                    self.assertEqual(arguments[arguments.index('--pneuma_subset') + 1], dataset)
                     self.assertEqual(arguments[arguments.index('--seq_len') + 1], override or str(length))
 
     def test_rocket_split_variants(self):

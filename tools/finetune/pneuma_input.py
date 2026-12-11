@@ -1,11 +1,10 @@
 """Flight histories and their chronological partitions for the Moirai LoRA runners."""
 from hashlib import sha256
 from io import BytesIO
-from pathlib import Path
 
 import numpy as np
 
-from data_provider.pneuma_tsfile import read_npz, read_pneuma
+from data_provider.pneuma_tsfile import read_pneuma
 from data_provider.data_loader import QARFlightDataset
 
 
@@ -35,24 +34,14 @@ def context_scaler(x, train, length):
 def load_finetune_data(args, causal=False):
     train, val, test, inventory = [], {}, {}, {}
     total = args.seq_len + args.pred_len
+    if args.pred_len != 20 or args.seq_len < 60 or (args.seq_len - 60) % 80:
+        raise ValueError("TsFile input expects 80 × history + 60 context points and 20 targets")
     for anchor in args.anchors:
-        saved = args.raw_root / anchor / args.dataset / "qar_compact_shiftN80.npz"
-        is_saved = saved.is_file()
-        if is_saved:
-            data = read_npz(saved)
-        else:
-            if args.pred_len != 20 or args.seq_len < 60 or (args.seq_len - 60) % 80:
-                raise ValueError("TsFile input expects 80 × history + 60 context points and 20 targets")
-            data = read_pneuma(args.raw_root, args.dataset, anchor=anchor, history=(args.seq_len-60)//80,
-                               normalize=not causal, normal_history=args.normal_history)
+        data = read_pneuma(args.raw_root, args.dataset, anchor=anchor, history=(args.seq_len - 60) // 80,
+                           normalize=not causal, normal_history=args.normal_history)
         x, labels = data["x"], data["labels"]
         if x.shape[1] < total:
             raise ValueError(f"{anchor}: window length {x.shape[1]} is shorter than {total}")
-        if is_saved and causal:
-            if (int(data["seq_len"][0]), int(data["pred_len"][0])) != (args.seq_len, args.pred_len):
-                raise ValueError(f"{saved}: incompatible stored window lengths")
-            if str(data["normalization"][0]) != "train_context_global" or str(data["source_normalization"][0]) not in {"none", "raw"}:
-                raise ValueError(f"{saved}: expected raw source windows with train-context-global scaling")
         if args.aligned_index_root:
             ixroot = args.aligned_index_root / anchor / args.dataset
             splits = {s: np.load(ixroot / f"{s}_indices.npy", allow_pickle=False) for s in ("train", "val", "test")}
@@ -67,7 +56,7 @@ def load_finetune_data(args, causal=False):
         all_indices = np.concatenate(list(splits.values()))
         if len(np.unique(all_indices)) != len(all_indices):
             raise ValueError(f"{anchor}: duplicate or overlapping split indices")
-        scaler = context_scaler(x, splits["train"], args.seq_len) if causal and not is_saved else None
+        scaler = context_scaler(x, splits["train"], args.seq_len) if causal else None
         chosen = {}
         for name, limit in (("train", args.train_per_anchor), ("val", args.val_per_anchor)):
             ids = splits[name]
@@ -82,12 +71,12 @@ def load_finetune_data(args, causal=False):
             arrays[name] = values
         train.append(arrays["train"].transpose(0, 2, 1).reshape(-1, total))
         val[anchor], test[anchor] = arrays["val"], arrays["test"]
-        info = dict(n_features=x.shape[2], cache_path=str(saved if is_saved else args.raw_root),
+        info = dict(n_features=x.shape[2], cache_path=str(args.raw_root),
                     counts={s: len(v) for s, v in chosen.items()},
                     indices_sha256={s: index_digest(ids) for s, ids in splits.items()})
         if causal:
             info.update(seq_len=args.seq_len, pred_len=args.pred_len, normalization="train_context_global",
-                        source_normalization="raw" if not is_saved else str(data["source_normalization"][0]),
+                        source_normalization="raw",
                         label_counts={s: {"normal": int((labels[v] == 0).sum()), "fault": int((labels[v] != 0).sum())}
                                       for s, v in chosen.items()})
         inventory[anchor] = info

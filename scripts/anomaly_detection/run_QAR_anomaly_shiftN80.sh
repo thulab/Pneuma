@@ -61,6 +61,10 @@ for dataset in ${DATASETS}; do
   if [[ "${seq_len}" == "auto" ]]; then seq_len="${flight_length}"; fi
 
   for model in ${MODELS}; do
+    batch_size="${BATCH_SIZE}"
+    if [[ "${model}" == AnomalyTransformer ]]; then
+      batch_size="${ANOMALY_TRANSFORMER_BATCH_SIZE:-${BATCH_SIZE}}"
+    fi
     log_file="${SUMMARY_DIR}/${dataset}_${model}.log"
     echo "[run] dataset=${dataset} model=${model} enc_in=${enc_in} seq_len=${seq_len} log=${log_file}"
     set +e
@@ -83,7 +87,7 @@ for dataset in ${DATASETS}; do
       --d_layers 1 \
       --n_heads "${N_HEADS}" \
       --top_k 3 \
-      --batch_size "${BATCH_SIZE}" \
+      --batch_size "${batch_size}" \
       --train_epochs "${TRAIN_EPOCHS}" \
       --patience "${PATIENCE}" \
       --learning_rate "${LEARNING_RATE}" \

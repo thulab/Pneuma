@@ -3,7 +3,7 @@ set -euo pipefail
 source scripts/reproduce/pneuma_input.sh
 
 # Long-term forecasting on QAR Apache TsFile data.
-# Each compact sample is a fixed QAR window.  The forecasting task uses the
+# Each sample is a fixed QAR flight window.  The forecasting task uses the
 # first SEQ_LEN points to predict the following PRED_LEN points.
 
 PYTHON="${PYTHON:-python}"
@@ -20,7 +20,7 @@ SEED="${SEED:-2021}"
 ITR="${ITR:-1}"
 SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-legacy_float}"
 PATIENCE="${PATIENCE:-3}"
-BATCH_SIZE="${BATCH_SIZE:-128}"
+BATCH_SIZE="${BATCH_SIZE:-256}"
 LEARNING_RATE="${LEARNING_RATE:-0.001}"
 
 CUDA_DEVICES="${CUDA_DEVICES:-0,1}"
@@ -69,7 +69,7 @@ echo "Logs: ${LOG_DIR}"
 echo "QAR_SPLIT_STRATEGY: ${QAR_SPLIT_STRATEGY}"
 
 GPU_ARGS=()
-if [[ "${NORMAL_ONLY:-1}" == "1" ]]; then
+if [[ "${NORMAL_ONLY:-0}" == "1" ]]; then
   GPU_ARGS+=(--qar_forecast_normal_only)
 fi
 if [[ "${USE_MULTI_GPU}" != "0" ]]; then

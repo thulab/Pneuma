@@ -2,7 +2,7 @@
 # For CUDA, install the matching torch wheel from pytorch.org first.
 # Foundation model dependencies are listed in README.md#foundation-models.
 
-# Official Apache TsFile reader for binary flight records, including ZIP members.
+# Apache TsFile Python bindings: https://pypi.org/project/tsfile/2.5.0/
 tsfile==2.5.0
 torch>=2.4,<3
 numpy>=1.26,<3

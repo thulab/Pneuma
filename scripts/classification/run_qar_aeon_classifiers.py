@@ -161,7 +161,7 @@ def run_one(args: argparse.Namespace, dataset: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", "--compact-root", type=Path, default=Path("data/pneuma"))
+    parser.add_argument("--raw-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", choices=["HIVE-COTE2", "InceptionTime"], required=True)

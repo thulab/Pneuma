@@ -30,6 +30,58 @@ def write_device(writer, device, values):
 
 
 class NativeTsFileTests(unittest.TestCase):
+    def test_distributed_example_uses_binary_flights_for_every_task(self):
+        archive = Path(__file__).resolve().parents[1] / "examples/qar_context60/data/synthetic_flights.zip"
+        with tempfile.TemporaryDirectory() as tmp, ZipFile(archive) as zipped:
+            expected = {f'Pneuma/320-DIFF/{"normal" if i % 2 else "fault_warning"}/sample_{i:06d}.tsfile'
+                        for i in range(1, 25)}
+            self.assertCountEqual(zipped.namelist(), expected)
+            for member in zipped.namelist():
+                content = zipped.read(member)
+                self.assertEqual(content[:6], b"TsFile")
+                path = Path(tmp) / member
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            for settings, length, count in [({}, 2235, 24), ({"anchor": "predict_2_3"}, 80, 24),
+                                           ({"anchor": "predict_2_3", "history": 5, "normal_history": True}, 480, 7)]:
+                direct = read_pneuma(archive, "320-DIFF", **settings)
+                extracted = read_pneuma(Path(tmp) / "Pneuma", "320-DIFF", **settings)
+                self.assertEqual(direct["x"].shape, (count, length, 16))
+                for key in direct:
+                    np.testing.assert_array_equal(direct[key], extracted[key])
+
+    def test_balanced_training_loss_reads_tsfile_split_labels(self):
+        from types import SimpleNamespace
+        from data_provider.data_loader import QARFlightDatasetShift
+        from exp.exp_classification import Exp_Classification
+
+        archive = Path(__file__).resolve().parents[1] / "examples/qar_context60/data/synthetic_flights.zip"
+        flights = list_flights(archive, "320-DIFF")
+        with tempfile.TemporaryDirectory() as tmp:
+            selection = Path(tmp) / "flights.csv"
+            with selection.open("w", newline="") as handle:
+                rows = csv.writer(handle)
+                rows.writerow(["source", "label"])
+                rows.writerows((f.source, f.label) for f in flights if f.label == 0 or f.time <= 8)
+            args = SimpleNamespace(pneuma_subset="320-DIFF", pneuma_selection=selection,
+                                   qar_split_strategy="per_class_chrono", class_weight="balanced", num_class=2)
+            dataset = QARFlightDatasetShift(args, archive, flag="TRAIN")
+            experiment = object.__new__(Exp_Classification)
+            experiment.args, experiment.device = args, "cpu"
+            labels = np.array([int(dataset[i][1].item()) for i in range(len(dataset))])
+            counts = np.bincount(labels, minlength=2)
+            self.assertGreater(counts[0], counts[1])
+            weights = experiment._select_criterion(dataset).weight
+            self.assertIsNotNone(weights)
+            np.testing.assert_allclose(weights.numpy(), len(labels) / (2 * counts))
+
+    def test_array_archive_is_not_an_experiment_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "windows.npz"
+            np.savez(old, x=np.ones((6, 80, 16)))
+            with self.assertRaisesRegex(ValueError, "no .tsfile flights"):
+                read_pneuma(old, "320-DIFF", anchor="predict_2_3")
+
     def test_binary_directory_archive_selection_and_short_window(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

@@ -18,7 +18,7 @@ LABEL_LEN="${LABEL_LEN:-20}"
 PRED_LEN="${PRED_LEN:-20}"
 BATCH_SIZE="${BATCH_SIZE:-8}"
 SEED="${SEED:-2021}"
-SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-legacy_float}"
+SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-floor_sum}"
 CUDA_DEVICES="${CUDA_DEVICES:-0}"
 NUM_WORKERS="${NUM_WORKERS:-0}"
 QAR_SPLIT_STRATEGY="${QAR_SPLIT_STRATEGY:-per_class_chrono}"
@@ -39,7 +39,7 @@ if ! command -v -- "${PYTHON}" >/dev/null 2>&1; then
   exit 1
 fi
 EXTRA_ARGS=()
-if [[ "${NORMAL_ONLY:-1}" == "1" ]]; then
+if [[ "${NORMAL_ONLY:-0}" == "1" ]]; then
   EXTRA_ARGS+=(--qar_forecast_normal_only)
 fi
 

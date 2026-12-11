@@ -33,8 +33,8 @@ if __name__ == '__main__':
     parser.add_argument('--qar_split_strategy', type=str, default='chrono',
                         choices=['chrono', 'per_class_chrono'],
                         help='QAR compact split strategy: global chronological or per-class chronological 70/10/20')
-    parser.add_argument('--qar_split_boundary', choices=['legacy_float', 'integer'], default='legacy_float',
-                        help='legacy_float preserves historical boundaries; integer uses exact 70/80 percent floors')
+    parser.add_argument('--qar_split_boundary', choices=['legacy_float', 'integer', 'floor_sum'], default='legacy_float',
+                        help='floor_sum rounds train and validation counts separately, as in foundation forecasting')
     parser.add_argument('--qar_forecast_normal_only', action='store_true',
                         help='forecast only normal target flights; build history caches from normal flights as well')
     parser.add_argument('--phase_a_shift', type=str, default='0',

@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import numpy as np
 import pandas as pd
 
-from data_provider.pneuma_files import FORECAST_ANCHORS, SUBSETS, has_flight_directories, list_flights, select_flights
+from data_provider.pneuma_files import FORECAST_ANCHORS, SUBSETS, list_flights, select_flights
 from utils.qar_labels import CLASS_LABELS
 
 
@@ -211,20 +211,3 @@ def select_channel(batch, channel):
         names = np.asarray([f'var_{i}' for i in range(batch['x'].shape[-1])])
     idx = feature_index(names.tolist(), str(channel))
     return dict(batch, x=batch['x'][:, :, idx:idx+1], feature_cols=names[idx:idx+1])
-
-
-def read_npz(path):
-    """Compatibility for the bundled synthetic arrays and existing saved experiments."""
-    with np.load(path, allow_pickle=False) as data:
-        return {key: data[key] for key in data.files}
-
-
-def experiment_input(root, subset, *, anchor=None, **kwargs):
-    """Take the public dataset root, a ZIP, or an explicit saved input."""
-    root = Path(root)
-    if root.suffix.lower() == '.npz':
-        return read_npz(root)
-    existing = root / subset / 'qar_compact_shiftN80.npz'
-    if existing.is_file() and not has_flight_directories(root, subset):
-        return read_npz(existing)
-    return read_pneuma(root, subset, anchor=anchor, **kwargs)

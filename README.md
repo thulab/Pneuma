@@ -34,13 +34,13 @@ Pneuma contains the following subsets, organized by aircraft type and fault scen
 | 787-CAC | B787 | Cabin air compressor fault |
 | 777-PRSOV | B777 | Pressure-regulating and shutoff valve fault |
 
-Download the dataset from Hugging Face to `data/pneuma/`. Each flight is stored in Apache TsFile format:
+Each flight is stored in a binary Apache TsFile. The benchmark reads flights directly from the downloaded ZIP or from the individual files in an extracted directory. Both use the same reader and preprocessing. Extracted releases have this layout:
 
 ```text
 data/pneuma/<subset>/<label>/<sample>.tsfile
 ```
 
-Directories `normal` and `fault_warning` contain normal and fault-warning flights, respectively. Each `.tsfile` contains one flight in the binary Apache TsFile format used by IoTDB. The data loaders open either this directory layout or its ZIP archive directly with the [Apache TsFile Python reader](https://tsfile.apache.org/UserGuide/latest/QuickStart/InterfaceDefinition/InterfaceDefinition-Python.html).
+The directories `normal` and `fault_warning` contain normal and fault-warning flights, respectively.
 
 Files are named `sample_000001.tsfile`, with six-digit IDs assigned in chronological order within each subset.
 
@@ -57,21 +57,31 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The requirements install the native `tsfile==2.5.0` Python package. The benchmark reads binary TsFile data in-process and builds model windows in memory.
+The requirements install [`tsfile==2.5.0` from PyPI](https://pypi.org/project/tsfile/2.5.0/), the Python bindings from the [Apache TsFile source repository](https://github.com/apache/tsfile). The data loader imports `TsFileReader` from this package and builds model windows in memory. See the [official Python reader API](https://tsfile.apache.org/UserGuide/latest/QuickStart/InterfaceDefinition/InterfaceDefinition-Python.html).
 
 For CUDA, install the matching PyTorch wheel before installing `requirements.txt`.
 
 ## 🚀 Quickstart
 
-After installation, run the following command from the repository root to try all three tasks:
+Run one epoch each of forecasting, classification, and anomaly detection on `320-DIFF`. Choose the command that matches the location of your downloaded data.
+
+**Data in a ZIP archive**
 
 ```bash
-bash scripts/reproduce/run_quickstart_smoke.sh
+ZIP_PATH=/path/to/Pneuma.zip bash scripts/reproduce/run_quickstart_smoke.sh
 ```
 
-This reads up to 12 normal and 12 fault-warning flights from `320-DIFF` and runs one epoch per task. Set `RAW_ROOT=/path/to/Pneuma` for extracted data or `ZIP_PATH=/path/to/Pneuma.zip` for a ZIP. When `DATASETS` includes `787-CAC`, the quickstart reads up to 96 flights per class so the normal training split includes flights with complete phase windows. Set `MAX_PER_CLASS` to choose a different limit. The full experiment launchers use all eligible flights by default.
+**Data in an extracted directory**
 
-For a quick example using the included synthetic data:
+```bash
+RAW_ROOT=/path/to/Pneuma bash scripts/reproduce/run_quickstart_smoke.sh
+```
+
+`ZIP_PATH` points to the archive itself. `RAW_ROOT` points to the directory containing the nine subset folders, such as `320-DIFF/normal/`. With the data in `data/pneuma/`, the quickstart also runs without setting either variable.
+
+The quickstart selects up to 12 flights per class. When `DATASETS` includes `787-CAC`, it selects up to 96 per class to include normal flights with complete phase windows. Set `MAX_PER_CLASS` to change the limit. Full experiment launchers use all eligible flights by default.
+
+For a small offline example, the repository includes a ZIP containing synthetic TsFile flights:
 
 ```bash
 python examples/qar_context60/run_tslib_smoke.py --tasks forecast classification anomaly
@@ -79,13 +89,7 @@ python examples/qar_context60/run_tslib_smoke.py --tasks forecast classification
 
 ## 📈 Evaluation
 
-Set the location of the downloaded data once. Choose either an extracted directory or its ZIP archive.
-
-```bash
-export RAW_ROOT="$PWD/data/pneuma"
-# For a ZIP archive, use the following setting:
-# export ZIP_PATH="/path/to/Pneuma.zip"
-```
+For the commands below, export `ZIP_PATH=/path/to/Pneuma.zip` for an archive or `RAW_ROOT=/path/to/Pneuma` for an extracted release.
 
 The examples below use `320-DIFF`. Set `DATASETS` and `MODELS` to select other datasets and models, or omit `DATASETS` to evaluate all nine datasets.
 
@@ -117,7 +121,9 @@ DATASETS=320-DIFF MODELS=Chronos2 CHRONOS2_MODEL_PATH=/path/to/checkpoint \
   bash scripts/reproduce/run_current_main_forecast.sh
 ```
 
-The four forecast anchors are `predict_2_3`, `predict_4_5`, `predict_5_6`, and `predict_8_9`. Full-shot models use 60 current-flight points to forecast 20. Foundation models prepend five chronological 80-point flights for a 460-point input. The released forecasting protocol standardizes each 80-point segment before the context/target split. The default foundation histories and targets use normal flights.
+The four forecast anchors are `predict_2_3`, `predict_4_5`, `predict_5_6`, and `predict_8_9`. Full-shot models use 60 current-flight points to forecast 20. Foundation models prepend five chronological 80-point flights for a 460-point input. Each 80-point segment is standardized before the context/target split. Both forecast tasks include normal and fault-warning flights. Set `NORMAL_ONLY=1` to restrict the targets and histories to normal flights.
+
+The Table 3 foundation runs round the 70% training and 10% validation counts down separately within each class. The remaining flights form the test set. The full-shot runs use the cumulative validation boundary. The reported Error averages (MAE + RMSE) / 2 across the four anchors.
 
 ```bash
 DATASETS=320-DIFF MODELS=Chronos2 HISTORY_COUNTS="2 3 5 8 12" \
@@ -140,6 +146,8 @@ DATASETS=320-DIFF MODELS=AnomalyTransformer \
   bash scripts/reproduce/run_current_anomaly.sh
 ```
 
+The Table 4 anomaly launcher uniformly samples 200 points from each flight's transition-aligned sequence. Training uses normal flights. Classification and anomaly detection write flight-level scores and precision at 10% fault recall to the results directory.
+
 ### Additional experiments
 
 The ROCKET and aeon classifiers, reviewer baselines, and both Moirai LoRA runners accept `--raw-root /path/to/Pneuma` or `--raw-root /path/to/Pneuma.zip`. Install the model-specific dependencies for the experiment you select. The causal LoRA runner fits channel statistics on training contexts. Supply `--aligned-index-root` to reuse saved split indices.
@@ -148,14 +156,9 @@ Annotation-window tools in `tools/analysis/` write flight selection CSVs. Pass `
 
 For HIVE-COTE2 comparisons, pass `--contract-minutes 0` to use a fixed amount of training work. A wall-clock budget can fit a different ensemble on successive runs.
 
-### Checking input equivalence
+### Tests
 
-Run `python -m unittest discover -s tests` to test file discovery, native table and tree queries, window selection and the task protocols. To compare with previously prepared arrays for the same flights and settings, run:
-
-```bash
-python tests/compare_tsfile_reference.py \
-  --raw-root /path/to/Pneuma.zip --reference-root /path/to/compact
-```
+Run `python -m unittest discover -s tests` to check ZIP and directory input, flight windows, and task protocols.
 
 ## ⚖️ License
 

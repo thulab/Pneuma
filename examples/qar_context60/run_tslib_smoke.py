@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Run tiny end-to-end TSLib smoke experiments on representative QAR caches.
-
-Unlike `run_evaluation_examples.py`, this script calls the repository entry
-point `run.py`.  It is intended to verify that a fresh checkout can execute the
-main task families with a small compact cache:
-
-* long-term forecasting with the context60 history protocol;
-* classification with a QAR compact cache;
-* one-class anomaly detection with a QAR compact cache.
-
-The smoke uses DLinear, one training epoch, CPU by default, and the synthetic
-representative data from `make_representative_data.py`.
-"""
+"""Run DLinear forecast, classification and one-class smoke tests on binary TsFile flights."""
 
 from __future__ import annotations
 
@@ -22,7 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -34,16 +21,11 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def input_options(args, saved_dir, forecast=False):
-    if args.raw_root is not None:
-        from data_provider.pneuma_tsfile import feature_names
-        options = ["--root_path", str(args.raw_root), "--pneuma_subset", args.subset,
-                   "--pneuma_max_per_class", str(args.max_per_class)]
-        if forecast:
-            options += ["--pneuma_anchor", "predict_2_3", "--pneuma_history", "5"]
-        return len(feature_names(args.subset)), options
-    with np.load(saved_dir / "qar_compact_shiftN80.npz", allow_pickle=False) as cache:
-        return cache["x"].shape[2], ["--root_path", str(saved_dir), "--data_path", "qar_compact_shiftN80.npz"]
+def input_options(args):
+    from data_provider.pneuma_tsfile import feature_names
+    options = ["--root_path", str(args.raw_root), "--pneuma_subset", args.subset,
+               "--pneuma_max_per_class", str(args.max_per_class)]
+    return len(feature_names(args.subset)), options
 
 
 def run_logged(command: list[str], cwd: Path, log_path: Path, env: dict[str, str]) -> int:
@@ -82,8 +64,7 @@ def common_model_args(args: argparse.Namespace, enc_in: int) -> list[str]:
 
 
 def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
-    cache_root = args.data_root / "context60" / "hist5" / "predict_2_3" / "demo"
-    enc_in, options = input_options(args, cache_root, forecast=True)
+    enc_in, options = input_options(args)
     command = [
         args.python,
         "-u",
@@ -96,7 +77,8 @@ def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
         "--features", "M",
         "--target", "bleed_air_pressure",
         "--freq", "h",
-        "--seq_len", "460",
+        "--pneuma_anchor", "predict_2_3",
+        "--seq_len", "60",
         "--label_len", "20",
         "--pred_len", "20",
     ]
@@ -105,8 +87,7 @@ def forecast_command(args: argparse.Namespace) -> tuple[str, list[str]]:
 
 
 def classification_command(args: argparse.Namespace) -> tuple[str, list[str]]:
-    cache_root = args.data_root / "classification" / "demo"
-    enc_in, options = input_options(args, cache_root)
+    enc_in, options = input_options(args)
     command = [
         args.python,
         "-u",
@@ -127,8 +108,7 @@ def classification_command(args: argparse.Namespace) -> tuple[str, list[str]]:
 
 
 def anomaly_command(args: argparse.Namespace) -> tuple[str, list[str]]:
-    cache_root = args.data_root / "classification" / "demo"
-    enc_in, options = input_options(args, cache_root)
+    enc_in, options = input_options(args)
     command = [
         args.python,
         "-u",
@@ -150,28 +130,13 @@ def anomaly_command(args: argparse.Namespace) -> tuple[str, list[str]]:
     return "anomaly", command
 
 
-def ensure_data(args: argparse.Namespace, root: Path) -> None:
-    if (args.data_root / "classification" / "demo" / "qar_compact_shiftN80.npz").exists():
-        return
-    command = [
-        args.python,
-        "examples/qar_context60/make_representative_data.py",
-        "--clean",
-        "--output",
-        str(args.data_root),
-    ]
-    status = run_logged(command, root, args.output / "logs" / "make_representative_data.log", os.environ.copy())
-    if status != 0:
-        raise RuntimeError("representative data generation failed")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", default=sys.executable)
-    parser.add_argument("--raw-root", type=Path, help="Real TsFile directory or ZIP")
-    parser.add_argument("--subset", default="320-DIFF")
-    parser.add_argument("--max-per-class", type=int, default=12)
-    parser.add_argument("--data-root", type=Path, default=Path("examples/qar_context60/data"))
+    parser.add_argument("--raw-root", type=Path, default=os.getenv("ZIP_PATH") or os.getenv("RAW_ROOT") or
+                        Path(__file__).with_name("data") / "synthetic_flights.zip", help="TsFile ZIP or directory")
+    parser.add_argument("--subset", default=os.getenv("SUBSET", "320-DIFF"))
+    parser.add_argument("--max-per-class", type=int, default=os.getenv("MAX_PER_CLASS"))
     parser.add_argument("--output", type=Path, default=Path("examples/qar_context60/outputs/tslib_smoke"))
     parser.add_argument("--tasks", nargs="+", choices=TASK_CHOICES, default=list(TASK_CHOICES))
     parser.add_argument("--train-epochs", type=int, default=1)
@@ -181,15 +146,12 @@ def main() -> None:
     args = parser.parse_args()
 
     root = repo_root()
-    if not args.data_root.is_absolute():
-        args.data_root = root / args.data_root
+    if args.max_per_class is None:
+        args.max_per_class = 96 if args.subset == "787-CAC" else 12
+    args.raw_root = args.raw_root.resolve()
     if not args.output.is_absolute():
         args.output = root / args.output
     args.output.mkdir(parents=True, exist_ok=True)
-    if args.raw_root is None:
-        ensure_data(args, root)
-    else:
-        args.raw_root = args.raw_root.resolve()
 
     builders = {
         "forecast": forecast_command,
@@ -210,7 +172,7 @@ def main() -> None:
 
     summary = {
         "python": args.python,
-        "data_root": (args.raw_root or args.data_root).as_posix(),
+        "data_root": args.raw_root.as_posix(),
         "output": args.output.as_posix(),
         "tasks": rows,
     }

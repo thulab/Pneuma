@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from data_provider.pneuma_tsfile import experiment_input
+from data_provider.pneuma_tsfile import read_pneuma
 from data_provider.data_loader import QARFlightDataset
 
 
@@ -182,14 +182,14 @@ def write_csv(path, rows, fieldnames):
         writer.writerows(rows)
 
 
-def build_cache_manifest(root, datasets, compact_root='data/pneuma'):
-    source = root / compact_root
+def build_cache_manifest(root, datasets, raw_root='data/pneuma'):
+    source = root / raw_root
     rows = []
     for dataset in sorted(datasets, key=dataset_sort_key):
         row = dict(dataset=dataset, samples='', train_samples='', val_samples='', test_samples='',
                    class0='', class1='', input_root=str(source))
         if source.exists():
-            labels = experiment_input(source, dataset)['labels']
+            labels = read_pneuma(source, dataset)['labels']
             n0, n1 = (int((labels == k).sum()) for k in (0, 1))
             train0, end0 = QARFlightDataset._split_bounds_keep_test(n0)
             train1, end1 = QARFlightDataset._split_bounds_keep_test(n1)
@@ -251,7 +251,7 @@ def copy_artifacts(root, output_dir, metrics, copy_code_snapshot=False):
             shutil.copy2(src, dst)
 
 
-def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, compact_root='data/pneuma'):
+def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, raw_root='data/pneuma'):
     datasets = sorted({row['dataset'] for row in metrics}, key=dataset_sort_key)
     lines = []
     lines.append('# QAR shiftN80 all-dataset classification tables')
@@ -261,7 +261,7 @@ def write_readme(output_dir, metrics, cache_rows, run_tags, remote_project, comp
         lines.append('- Remote project: `{}`'.format(remote_project))
     lines.append('- Models: {}'.format(', '.join(MODEL_ORDER)))
     lines.append('- Metrics columns: `acc` is kept as an alias of `accuracy`, followed by `macro_f1`, `weighted_f1`, and binary `TN/FP/FN/TP`.')
-    lines.append('- Input root: `{}`.'.format(compact_root))
+    lines.append('- Input root: `{}`.'.format(raw_root))
     lines.append('- Training setup: `phase_a_shift=-80`, up to `train_epochs=50`, model-specific batch sizes; QAR classification uses deterministic per-class `70/10/20` TRAIN/VAL/TEST split, class weighting, and early stopping on validation `macro_f1`.')
     lines.append('- TEST is evaluated once only after loading the best validation checkpoint; it is not read or logged during training.')
     lines.append('')
@@ -325,7 +325,7 @@ def main():
     parser.add_argument('--run_tags', nargs='+', required=True)
     parser.add_argument('--output_dir', required=True)
     parser.add_argument('--remote_project', default='')
-    parser.add_argument('--raw-root', '--compact_root', dest='compact_root', default='data/pneuma')
+    parser.add_argument('--raw-root', default='data/pneuma')
     parser.add_argument('--copy_code_snapshot', action='store_true',
                         help='Opt in to copying a code/ snapshot into the result artifact.')
     parser.add_argument('--force', action='store_true')
@@ -378,10 +378,10 @@ def main():
         ]
         write_csv(output_dir / 'tables' / '{}_metrics.csv'.format(dataset), rows, table_fields)
 
-    cache_rows = build_cache_manifest(root, {row['dataset'] for row in metrics}, compact_root=args.compact_root)
+    cache_rows = build_cache_manifest(root, {row['dataset'] for row in metrics}, raw_root=args.raw_root)
     write_csv(output_dir / 'cache_manifest.csv', cache_rows, list(cache_rows[0].keys()))
     copy_artifacts(root, output_dir, metrics, copy_code_snapshot=args.copy_code_snapshot)
-    write_readme(output_dir, metrics, cache_rows, args.run_tags, args.remote_project, compact_root=args.compact_root)
+    write_readme(output_dir, metrics, cache_rows, args.run_tags, args.remote_project, raw_root=args.raw_root)
 
     print(output_dir)
     print('metrics:', len(metrics))

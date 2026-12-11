@@ -34,7 +34,7 @@ def parse_args():
     parser.add_argument("--results_root", default="results",
                         help="Fallback result root when an older summary has an empty result_dir.")
     parser.add_argument("--remote_project", default="", help="Remote project path recorded in README.")
-    parser.add_argument("--raw-root", "--compact_root", dest="compact_root", default="data/pneuma", help="Experiment input recorded in README.")
+    parser.add_argument("--raw-root", default="data/pneuma", help="Experiment input recorded in README.")
     parser.add_argument("--seq_len", type=int, default=60)
     parser.add_argument("--label_len", type=int, default=20)
     parser.add_argument("--pred_len", type=int, default=20)
@@ -145,7 +145,7 @@ def write_readme(output_dir, all_df, args):
     lines.append(f"- Run tags: `{', '.join(args.run_tags)}`")
     if args.remote_project:
         lines.append(f"- Remote project: `{args.remote_project}`")
-    lines.append(f"- Input root: `{args.compact_root}`")
+    lines.append(f"- Input root: `{args.raw_root}`")
     lines.append(f"- Window: `seq_len={args.seq_len}`, `label_len={args.label_len}`, `pred_len={args.pred_len}`")
     lines.append("- Metrics: lower is better for all columns.")
     lines.append("")

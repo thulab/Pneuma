@@ -34,12 +34,12 @@ from torch.utils.data import DataLoader, Dataset
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from data_provider.pneuma_tsfile import experiment_input
+from data_provider.pneuma_tsfile import read_pneuma
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", "--cache", type=Path, required=True)
+    parser.add_argument("--raw-root", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--dataset", required=True)
@@ -206,7 +206,7 @@ def main() -> None:
     sys.path.insert(0, str(source_root))
     from model.DCdetector import DCdetector  # pylint: disable=import-error,import-outside-toplevel
 
-    cache = experiment_input(args.raw_root, args.dataset)
+    cache = read_pneuma(args.raw_root, args.dataset)
     x = cache["x"]
     labels = cache["labels"].astype(np.int64, copy=False)
     sources = cache["sources"].astype(str) if "sources" in cache else np.arange(len(labels)).astype(str)

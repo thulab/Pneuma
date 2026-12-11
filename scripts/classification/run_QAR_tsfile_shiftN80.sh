@@ -10,8 +10,7 @@ RUN_TAG="${RUN_TAG:-qar_classification_shiftN80_$(date +%Y%m%d_%H%M%S)}"
 TRAIN_EPOCHS="${TRAIN_EPOCHS:-50}"
 SEED="${SEED:-2021}"
 ITR="${ITR:-1}"
-PATIENCE="${PATIENCE:-3}"
-BATCH_SIZE="${BATCH_SIZE:-128}"
+PATIENCE="${PATIENCE:-4}"
 CUDA_DEVICES="${CUDA_DEVICES:-0,1}"
 DEVICES="${DEVICES:-0,1}"
 USE_MULTI_GPU="${USE_MULTI_GPU:-0}"
@@ -69,6 +68,11 @@ for dataset in ${DATASETS}; do
   pneuma_input "${dataset}" "${PYTHON}"
 
   for model in ${MODELS}; do
+    case "${model}" in
+      PatchTST) default_batch=16 ;;
+      TimesNet) default_batch=64 ;;
+      *) default_batch=32 ;;
+    esac
     des="${RUN_TAG}_${dataset}_${model}"
     model_id="${dataset}_QAR_shiftN80"
     log_file="${LOG_DIR}/${dataset}_${model}.log"
@@ -87,7 +91,7 @@ for dataset in ${DATASETS}; do
       --phase_a_shift -80 \
       --seq_len "${SEQ_LEN}" \
       --e_layers "${E_LAYERS}" \
-      --batch_size "${BATCH_SIZE}" \
+      --batch_size "${BATCH_SIZE:-${default_batch}}" \
       --num_workers "${NUM_WORKERS}" \
       --d_model "${D_MODEL}" \
       --d_ff "${D_FF}" \

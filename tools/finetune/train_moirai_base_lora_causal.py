@@ -33,7 +33,7 @@ def arguments():
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--version", choices=["1.0", "1.1"], required=True)
     p.add_argument("--model-path", type=Path, required=True)
-    p.add_argument("--raw-root", "--compact-root", type=Path, required=True)
+    p.add_argument("--raw-root", type=Path, required=True)
     p.add_argument("--normal-history", action="store_true", help="Use only normal flights for histories and targets")
     p.add_argument("--aligned-index-root", type=Path, help="Optional fixed index directory for matching a previous run")
     p.add_argument("--output-dir", type=Path, required=True)

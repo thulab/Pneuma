@@ -81,11 +81,6 @@ def _label_directory(root, folder, label, prefix):
     return directory if directory.is_dir() else root / prefix
 
 
-def has_flight_directories(root, subset):
-    return root.is_dir() and any(_label_directory(root, folder, label, prefix).is_dir()
-                                 for folder, label, _, prefix in _layout(subset))
-
-
 def list_flights(root, subset, max_per_class=0):
     """Return selected members in benchmark order, before window eligibility checks."""
     root = Path(root).resolve()

@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Run small evaluation examples for the QAR context60 protocol.
-
-This script is deliberately lightweight.  It evaluates simple deterministic
-forecasting and classification baselines on the representative compact caches
-created by `make_representative_data.py`, then writes table-shaped CSV outputs
-that mirror the paper-table aggregation logic.
-"""
+"""Evaluate small forecasting and classification examples on binary Pneuma TsFile flights."""
 
 from __future__ import annotations
 
@@ -13,6 +7,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import shutil
 import sys
 from dataclasses import dataclass
@@ -24,25 +19,21 @@ import numpy as np
 
 ANCHORS = ["predict_2_3", "predict_4_5", "predict_5_6", "predict_8_9"]
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from data_provider.pneuma_tsfile import read_npz, read_pneuma
+from data_provider.data_loader import QARFlightDataset
+from data_provider.pneuma_files import feature_index
+from data_provider.pneuma_tsfile import read_pneuma
 
 
 @dataclass
 class ExampleData:
     root: Path
-    subset: str = "demo"
+    subset: str
     max_per_class: int = 0
 
-    @property
-    def label(self):
-        return "DEMO-QAR" if self.subset == "demo" else self.subset
-
     def read(self, anchor=None, history=0):
-        if self.subset != "demo":
-            return read_pneuma(self.root, self.subset, anchor=anchor, history=history,
-                               max_per_class=self.max_per_class)
-        folder = self.root / "classification" if anchor is None else self.root / "context60" / f"hist{history}" / anchor
-        return read_npz(folder / "demo" / "qar_compact_shiftN80.npz")
+        return read_pneuma(self.root, self.subset, anchor=anchor, history=history,
+                           max_per_class=self.max_per_class)
+
 
 MAIN_MODELS = ["NaiveLast", "LinearDrift"]
 UNI_MULTI_MODELS = ["NaiveLast", "CoupledNaive"]
@@ -145,7 +136,7 @@ def run_main_table(data: ExampleData, output: Path) -> tuple[list[dict[str, obje
                     "history_count": 5,
                     "anchor": anchor,
                     "dataset": data.subset,
-                    "dataset_label": data.label,
+                    "dataset_label": data.subset,
                     "model": model,
                     "seq_len": seq_len,
                     "pred_len": pred_len,
@@ -168,7 +159,7 @@ def run_main_table(data: ExampleData, output: Path) -> tuple[list[dict[str, obje
             {
                 "model": model,
                 "dataset": data.subset,
-                "dataset_label": data.label,
+                "dataset_label": data.subset,
                 "n_anchors": len(sub),
                 "mae": mae,
                 "mse": mse,
@@ -233,7 +224,7 @@ def run_uni_multi(data: ExampleData, output: Path) -> list[dict[str, object]]:
             detail_rows.append(
                 {
                     "dataset": data.subset,
-                    "dataset_label": data.label,
+                    "dataset_label": data.subset,
                     "anchor": anchor,
                     "model": model,
                     "n_features": n_features,
@@ -334,24 +325,31 @@ def run_classification(data: ExampleData, output: Path) -> list[dict[str, object
     cache = data.read()
     x = np.asarray(cache["x"], dtype=np.float64)
     labels = np.asarray(cache["labels"], dtype=int)
-    score = x[:, 55:, 0].mean(axis=1) - x[:, :25, 0].mean(axis=1)
+    channel = feature_index(cache["feature_cols"].tolist(), "manifold_pressure")
+    score = x[:, 55:, channel].mean(axis=1) - x[:, :25, channel].mean(axis=1)
 
-    train_end = max(2, int(round(0.7 * len(labels))))
-    test_start = max(train_end, int(round(0.8 * len(labels))))
-    train_score = score[:train_end]
-    train_labels = labels[:train_end]
-    normal_mean = float(train_score[train_labels == 0].mean())
-    fault_mean = float(train_score[train_labels == 1].mean())
+    def time_order(i):
+        return int(cache["time_keys"][i]), str(cache["sources"][i]), int(i)
+
+    indices = np.arange(len(labels))
+    train, test = (QARFlightDataset._split_by_flag_per_class(
+        indices, name, label_fn=labels.__getitem__, key_fn=time_order) for name in ("train", "test"))
+    train_score, train_labels = score[train], labels[train]
+    if len(np.unique(train_labels)) != 2:
+        raise ValueError("The classification example needs eligible training flights from both classes.")
+    normal_mean = train_score[train_labels == 0].mean()
+    fault_mean = train_score[train_labels == 1].mean()
     threshold = 0.5 * (normal_mean + fault_mean)
-    test_labels = labels[test_start:]
-    pred = (score[test_start:] > threshold).astype(int)
+    test_labels = labels[test]
+    direction = 1 if fault_mean >= normal_mean else -1
+    pred = (direction * (score[test] - threshold) > 0).astype(int)
     metrics = binary_metrics(test_labels, pred)
     row = {
         "dataset": data.subset,
-        "dataset_label": data.label,
+        "dataset_label": data.subset,
         "model": "BleedPressureThreshold",
-        "feature": "bleed_air_pressure",
-        "train_samples": train_end,
+        "feature": str(cache["feature_cols"][channel]),
+        "train_samples": len(train),
         "test_samples": int(len(test_labels)),
         "threshold": threshold,
         **metrics,
@@ -383,11 +381,11 @@ def run_classification(data: ExampleData, output: Path) -> list[dict[str, object
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", type=Path, help="Use a real Apache TsFile directory or ZIP")
-    parser.add_argument("--subset", default="320-DIFF")
-    parser.add_argument("--max-per-class", type=int, default=12)
-    parser.add_argument("--data-root", type=Path, default=Path("examples/qar_context60/data"))
-    parser.add_argument("--output", type=Path, default=Path("examples/qar_context60/outputs/smoke"))
+    parser.add_argument("--raw-root", type=Path, default=os.getenv("ZIP_PATH") or os.getenv("RAW_ROOT") or
+                        Path(__file__).with_name("data") / "synthetic_flights.zip", help="TsFile ZIP or directory")
+    parser.add_argument("--subset", default=os.getenv("SUBSET", "320-DIFF"))
+    parser.add_argument("--max-per-class", type=int, default=os.getenv("MAX_PER_CLASS"))
+    parser.add_argument("--output", type=Path, default=Path(os.getenv("OUTPUT_DIR", "examples/qar_context60/outputs/smoke")))
     parser.add_argument("--clean", action="store_true", help="Remove the output directory before running.")
     args = parser.parse_args()
 
@@ -395,7 +393,9 @@ def main() -> None:
         shutil.rmtree(args.output)
     args.output.mkdir(parents=True, exist_ok=True)
 
-    data = ExampleData(args.raw_root, args.subset, args.max_per_class) if args.raw_root else ExampleData(args.data_root)
+    if args.max_per_class is None:
+        args.max_per_class = 96 if args.subset == "787-CAC" else 12
+    data = ExampleData(args.raw_root, args.subset, args.max_per_class)
     main_rows, detail_rows = run_main_table(data, args.output)
     hist_rows = run_hist_analysis(data, args.output)
     uni_multi_rows = run_uni_multi(data, args.output)

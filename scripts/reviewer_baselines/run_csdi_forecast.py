@@ -28,7 +28,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from data_provider.pneuma_tsfile import experiment_input
+from data_provider.pneuma_tsfile import read_pneuma
 from scripts.reviewer_baselines.common import per_class_chronological_split
 
 
@@ -66,7 +66,7 @@ def set_seed(seed: int) -> None:
 
 
 def load_cache(path: Path, dataset: str, anchor: str) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    cache = experiment_input(path, dataset, anchor=anchor)
+    cache = read_pneuma(path, dataset, anchor=anchor)
     x = np.asarray(cache["x"], dtype=np.float32)
     if x.ndim != 3 or x.shape[1] < 80:
         raise ValueError(f"Expected x=(N,T>=80,C), got {x.shape} in {path}")
@@ -159,7 +159,7 @@ def evaluate(model, loader, n_samples: int) -> tuple[dict[str, float], np.ndarra
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--raw-root", "--cache", type=Path, required=True)
+    parser.add_argument("--raw-root", type=Path, required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--anchor", required=True)
     parser.add_argument("--csdi-root", type=Path, required=True)
