@@ -409,7 +409,8 @@ class Exp_Anomaly_Detection(Exp_Basic):
             threshold_source, threshold_percentile, level))
 
         decision_test_energy = direction_factor * test_energy
-        ranking = precision_at_recall(gt, decision_test_energy)
+        ranking = precision_at_recall(gt, decision_test_energy,
+                                      rule=getattr(self.args, 'anomaly_recall_rule', 'first_crossing'))
         with open(os.path.join(metric_path, 'ranking_metrics.json'), 'w', encoding='utf-8') as handle:
             json.dump(ranking, handle, indent=2, allow_nan=False)
         print('P@R10 ranking metric: {}'.format(ranking))

@@ -64,6 +64,7 @@ def main() -> None:
     parser.add_argument("--raw-root", type=Path, default=Path("data/pneuma"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
+    parser.add_argument("--seed", type=int, default=2026, help="Run seed for metadata; the estimator is deterministic")
     parser.add_argument("--score-percentile", type=float, default=99.0)
     parser.add_argument("--validation-threshold-percentile", type=float, default=99.0)
     parser.add_argument("--chunk-size", type=int, default=64)
@@ -108,7 +109,7 @@ def main() -> None:
         row = {
             "dataset": dataset,
             "model": "Robust univariate threshold",
-            "seed": 2021,
+            "seed": args.seed,
             "sequence_length": int(x.shape[1]),
             "channels": int(x.shape[2]),
             "train_normal": int(train_normal.size),

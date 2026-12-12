@@ -15,9 +15,9 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from data_provider.data_loader import QARFlightDataset, qar_time_sort_key, qar_time_key_int
+from data_provider.data_loader import QARCompactAnomalyDataset, QARFlightDataset, qar_time_sort_key, qar_time_key_int
 from data_provider.pneuma_files import SUBSETS, list_flights
-from data_provider.pneuma_tsfile import feature_names, window_spec, with_history
+from data_provider.pneuma_tsfile import feature_names, read_pneuma, window_spec, with_history
 from utils.benchmark_metrics import precision_at_recall
 from utils.run_metadata import seed_everything
 
@@ -36,6 +36,14 @@ class RankingTests(unittest.TestCase):
         result = precision_at_recall([0, 1, 1, 1], [4, 3, 2, 1])
         self.assertEqual(result['precision'], 0.5)
         self.assertEqual(result['max_precision_at_recall_ge_target'], 0.75)
+
+    def test_best_precision_reports_its_own_threshold_and_counts(self):
+        result = precision_at_recall([0, 1, 1, 0, 1], [5, 4, 3, 2, 1], rule='best_precision')
+        self.assertEqual(result['first_crossing_precision'], 0.5)
+        self.assertEqual(result['precision'], 2 / 3)
+        self.assertEqual((result['threshold'], result['tp'], result['fp']), (3, 2, 1))
+        tied = precision_at_recall([1, 1, 0], [3, 2, 1], rule='best_precision')
+        self.assertEqual((tied['precision'], tied['threshold']), (1, 3))
 
     def test_include_tied_scores(self):
         result = precision_at_recall([1, 0, 1], [0.9, 0.9, 0.1])
@@ -139,7 +147,7 @@ class SubsetNamingTests(unittest.TestCase):
         def sample(seed):
             seed_everything(seed)
             return random.random(), np.random.rand(), torch.rand(3)
-        a, b, c = sample(2021), sample(2021), sample(2022)
+        a, b, c = sample(2026), sample(2026), sample(2027)
         self.assertEqual(a[:2], b[:2])
         self.assertTrue(torch.equal(a[2], b[2]))
         self.assertFalse(torch.equal(a[2], c[2]))
@@ -157,6 +165,16 @@ class SubsetNamingTests(unittest.TestCase):
 
     def test_a321_weav_preprocessing_mode(self):
         self.assertEqual(window_spec('321-WEAV'), window_spec('320-DIFF'))
+
+    def test_anomaly_anchor_reads_the_transition_before_sampling(self):
+        archive = ROOT / 'examples/qar_context60/data/synthetic_flights.zip'
+        args = SimpleNamespace(pneuma_subset='320-DIFF', pneuma_anomaly_anchor='predict_2_3')
+        data = QARCompactAnomalyDataset(args, archive, win_size=80, flag='test')
+        expected = read_pneuma(archive, '320-DIFF', anchor='predict_2_3')
+        sequence, labels = data[0]
+        row = data.samples[0]
+        np.testing.assert_array_equal(sequence, expected['x'][row])
+        np.testing.assert_array_equal(labels, np.full(80, expected['labels'][row]))
 
     def test_xpatch_point_level_patch(self):
         from models.xPatch import Model
@@ -185,27 +203,44 @@ class SubsetNamingTests(unittest.TestCase):
             python.chmod(0o755)
             generic = 'scripts/anomaly_detection/run_QAR_anomaly_shiftN80.sh'
             paper = 'scripts/reproduce/run_current_anomaly.sh'
-            for launcher, dataset, length, override in [(generic, '321-WEAV', 2235, None),
-                                                         (generic, '787-CAC', 2920, None),
-                                                         (paper, '320-DIFF', 200, None),
-                                                         (paper, '787-CAC', 2920, '80')]:
-                with self.subTest(launcher=launcher, dataset=dataset, override=override):
+            scenarios = [
+                (generic, '321-WEAV', 'TranAD', 2235, 4, {}),
+                (generic, '787-CAC', 'TranAD', 2920, 4, {}),
+                (paper, '320-DIFF', 'TranAD', 200, 128, {}),
+                (paper, '320-DIFF', 'AnomalyTransformer', 200, 32, {}),
+                (paper, '321-WEAV', 'TranAD', 80, 32, {}),
+                (paper, '321-WEAV', 'AnomalyTransformer', 80, 32, {}),
+                (paper, '787-CAC', 'AnomalyTransformer', 80, 16, {'SEQ_LEN': '80', 'BATCH_SIZE': '16'}),
+                (paper, '320-DIFF', 'AnomalyTransformer', 200, 8,
+                 {'BATCH_SIZE': '16', 'ANOMALY_TRANSFORMER_BATCH_SIZE': '8'}),
+            ]
+            for launcher, dataset, model, length, batch, overrides in scenarios:
+                with self.subTest(launcher=launcher, dataset=dataset, model=model, overrides=overrides):
                     data = ROOT / 'examples/qar_context60/data/synthetic_flights.zip'
                     env = os.environ.copy()
-                    env.pop('SEQ_LEN', None)
-                    env.pop('RAW_ROOT', None)
+                    for key in ('SEQ_LEN', 'RAW_ROOT', 'ANOMALY_ANCHOR', 'ANOMALY_RECALL_RULE',
+                                'SEED', 'TRAIN_EPOCHS', 'BATCH_SIZE', 'ANOMALY_TRANSFORMER_BATCH_SIZE'):
+                        env.pop(key, None)
                     env.update(PROJECT_ROOT=str(ROOT), ZIP_PATH=str(data),
-                               DATASETS=dataset, MODELS='DLinear', PYTHON_BIN=str(python),
+                               DATASETS=dataset, MODELS=model, PYTHON_BIN=str(python),
                                SUMMARY_DIR=str(directory / 'logs'), CHECKPOINTS=str(directory / 'checkpoints'),
                                PNEUMA_TEST_ARGUMENTS=str(capture))
-                    if override is not None:
-                        env['SEQ_LEN'] = override
+                    env.update(overrides)
                     subprocess.run(['bash', str(ROOT / launcher)],
                                    cwd=ROOT, env=env, check=True, capture_output=True, text=True)
                     arguments = json.loads(capture.read_text())
                     self.assertEqual(arguments[arguments.index('--root_path') + 1], str(data))
                     self.assertEqual(arguments[arguments.index('--pneuma_subset') + 1], dataset)
-                    self.assertEqual(arguments[arguments.index('--seq_len') + 1], override or str(length))
+                    self.assertEqual(arguments[arguments.index('--seq_len') + 1], str(length))
+                    self.assertEqual(arguments[arguments.index('--batch_size') + 1], str(batch))
+                    self.assertEqual(arguments[arguments.index('--seed') + 1], '2026')
+                    if launcher == paper and dataset == '321-WEAV':
+                        self.assertEqual(arguments[arguments.index('--pneuma_anomaly_anchor') + 1], 'predict_2_3')
+                        self.assertEqual(arguments[arguments.index('--train_epochs') + 1], '5')
+                        self.assertEqual(arguments[arguments.index('--anomaly_recall_rule') + 1], 'best_precision')
+                    else:
+                        self.assertNotIn('--pneuma_anomaly_anchor', arguments)
+                        self.assertEqual(arguments[arguments.index('--anomaly_recall_rule') + 1], 'first_crossing')
 
     def test_rocket_split_variants(self):
         rocket = load_script('rocket_release', 'scripts/classification/run_qar_rocket_classifiers.py')

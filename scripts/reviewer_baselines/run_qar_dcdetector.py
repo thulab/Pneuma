@@ -43,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--dataset", required=True)
-    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--win-size", type=int, default=200)
     parser.add_argument("--patch-sizes", type=int, nargs="+", default=[4, 5, 10])
     parser.add_argument("--d-model", type=int, default=64)

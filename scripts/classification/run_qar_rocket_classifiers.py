@@ -332,7 +332,7 @@ def main() -> None:
     parser.add_argument("--output_dir", type=Path, default=Path("experiment_artifacts/QAR_benchmark_matrix_20260714/rocket_classification"))
     parser.add_argument("--n_kernels", type=int, default=10000)
     parser.add_argument("--n_jobs", type=int, default=8)
-    parser.add_argument("--random_state", type=int, default=20260714)
+    parser.add_argument("--random_state", type=int, default=2026)
     parser.add_argument('--split-boundary', choices=['rocket_float', 'legacy_float', 'integer', 'floor_sum'],
                         default=os.environ.get('QAR_SPLIT_BOUNDARY', 'rocket_float'))
     parser.add_argument("--max_train_samples", type=int, default=0)

@@ -20,7 +20,7 @@ MODELS="${MODELS:-KANAD AnomalyTransformer TranAD USAD OmniAnomaly}"
 SEQ_LEN="${SEQ_LEN:-auto}"
 BATCH_SIZE="${BATCH_SIZE:-4}"
 TRAIN_EPOCHS="${TRAIN_EPOCHS:-5}"
-SEED="${SEED:-2021}"
+SEED="${SEED:-2026}"
 ITR="${ITR:-1}"
 SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-legacy_float}"
 PATIENCE="${PATIENCE:-2}"
@@ -55,7 +55,7 @@ fi
 
 failures=0
 for dataset in ${DATASETS}; do
-  pneuma_input "${dataset}" "${PYTHON_BIN}"
+  pneuma_input "${dataset}" "${PYTHON_BIN}" "${ANOMALY_ANCHOR:-}"
   enc_in="${feature_count}"
   seq_len="${SEQ_LEN}"
   if [[ "${seq_len}" == "auto" ]]; then seq_len="${flight_length}"; fi
@@ -102,6 +102,7 @@ for dataset in ${DATASETS}; do
       --anomaly_threshold_percentile "${THRESHOLD_PERCENTILE}" \
       --anomaly_score_direction "${SCORE_DIRECTION}" \
       --anomaly_level window \
+      --anomaly_recall_rule "${ANOMALY_RECALL_RULE:-first_crossing}" \
       > "${log_file}" 2>&1
     status=$?
     set -e

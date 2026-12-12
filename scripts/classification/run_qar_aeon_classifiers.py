@@ -165,7 +165,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", choices=["HIVE-COTE2", "InceptionTime"], required=True)
-    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument('--split-boundary', choices=['rocket_float', 'legacy_float', 'integer', 'floor_sum'],
                         default=os.environ.get('QAR_SPLIT_BOUNDARY', 'rocket_float'))
     parser.add_argument("--contract-minutes", type=float, default=2.0)

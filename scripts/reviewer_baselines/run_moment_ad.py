@@ -26,6 +26,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data_provider.pneuma_tsfile import read_pneuma
+from utils.run_metadata import seed_everything
 from scripts.reviewer_baselines.common import (  # noqa: E402
     DATASETS,
     parse_list,
@@ -90,6 +91,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", default="AutonLab/MOMENT-1-large")
+    parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--context-length", type=int, default=512)
@@ -101,6 +103,7 @@ def main() -> None:
         help="Root-level summary filename; use a dataset-specific name for parallel runs.",
     )
     args = parser.parse_args()
+    seed_everything(args.seed)
 
     from momentfm import MOMENTPipeline
 
@@ -156,7 +159,7 @@ def main() -> None:
         row = {
             "dataset": dataset,
             "model": "MOMENT-1-large (zero-shot AD)",
-            "seed": 2021,
+            "seed": args.seed,
             "sequence_length": int(x.shape[1]),
             "channels": int(x.shape[2]),
             "test_samples": int(test.size),

@@ -53,7 +53,7 @@ def arguments():
     p.add_argument("--weight-decay", type=float, default=.01)
     p.add_argument("--warmup-steps", type=int, default=100)
     p.add_argument("--eval-every", type=int, default=100)
-    p.add_argument("--seed", type=int, default=20260816)
+    p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--max-test-samples", type=int, default=0)
     return p.parse_args()
 

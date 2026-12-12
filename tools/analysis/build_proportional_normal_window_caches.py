@@ -107,7 +107,7 @@ def main() -> None:
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--dataset", default="320-PRV")
-    parser.add_argument("--seed", type=int, default=2021)
+    parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
     rows: list[dict[str, object]] = []

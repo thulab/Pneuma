@@ -82,6 +82,8 @@ RAW_ROOT=/path/to/Pneuma bash scripts/reproduce/run_quickstart_smoke.sh
 
 `ZIP_PATH` points to the archive itself. `RAW_ROOT` points to the directory containing the nine subset folders, such as `320-DIFF/normal/`. With the data in `data/pneuma/`, the quickstart also runs without setting either variable.
 
+The experiment launchers default to seed `2026`. Set `SEED` in the shell or pass `--seed` to `run.py` to choose another seed. Each run records its effective seed in `run_config.json`.
+
 For a small offline example, the repository includes a ZIP containing synthetic TsFile flights:
 
 ```bash
@@ -135,6 +137,8 @@ DATASETS=320-DIFF MODELS=DLinear \
 DATASETS=320-DIFF MODELS=AnomalyTransformer \
   bash scripts/reproduce/run_current_anomaly.sh
 ```
+
+The Table 4 anomaly launcher uses normal flights for training. For 321-WEAV it reads the 80-point window around the phase 2 to 3 transition and reports the best precision at recall ≥ 10%. For the other subsets it samples 200 evenly spaced points per flight and reports precision at the first threshold reaching 10% recall. Each `ranking_metrics.json` records both precision values and the operating point used.
 
 ## ⚖️ License
 

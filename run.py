@@ -25,6 +25,7 @@ if __name__ == '__main__':
     parser.add_argument('--data_path', type=str, default='ETTh1.csv', help='data file')
     parser.add_argument('--pneuma_subset', help='Pneuma subset in the TsFile directory or ZIP at --root_path')
     parser.add_argument('--pneuma_anchor', default='predict_2_3', help='Forecast phase transition')
+    parser.add_argument('--pneuma_anomaly_anchor', help='Use an 80-point phase-transition window for anomaly detection')
     parser.add_argument('--pneuma_history', type=int, default=0, help='Number of prior 80-point flight segments')
     parser.add_argument('--pneuma_channel', help='Univariate channel name or zero-based index')
     parser.add_argument('--pneuma_normal_history', action='store_true', help='Build histories using only normal flights')
@@ -66,6 +67,8 @@ if __name__ == '__main__':
                         help='percentile used when anomaly_threshold_source is train or val')
     parser.add_argument('--anomaly_level', type=str, default='point', choices=['point', 'window'],
                         help='evaluate anomaly detection at point level or compact-window/sample level')
+    parser.add_argument('--anomaly_recall_rule', choices=['first_crossing', 'best_precision'],
+                        default='first_crossing', help='Operating-point rule for flight-level P@R10')
     parser.add_argument('--anomaly_score_direction', type=str, default='auto', choices=['auto', 'high', 'low'],
                         help='whether high or low reconstruction error means anomaly; auto selects on validation labels only')
     parser.add_argument(
@@ -157,7 +160,7 @@ if __name__ == '__main__':
 
     # Augmentation
     parser.add_argument('--augmentation_ratio', type=int, default=0, help="How many times to augment")
-    parser.add_argument('--seed', type=int, default=2021, help="Training/inference seed; repetition i uses seed+i")
+    parser.add_argument('--seed', type=int, default=2026, help="Training/inference seed; repetition i uses seed+i")
     parser.add_argument('--jitter', default=False, action="store_true", help="Jitter preset augmentation")
     parser.add_argument('--scaling', default=False, action="store_true", help="Scaling preset augmentation")
     parser.add_argument('--permutation', default=False, action="store_true",

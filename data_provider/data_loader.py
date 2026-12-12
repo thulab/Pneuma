@@ -854,13 +854,13 @@ class UEAloader(Dataset):
         return len(self.all_IDs)
 
 
-def _pneuma_input(args, root_path, forecast=False):
+def _pneuma_input(args, root_path, forecast=False, anchor=None):
     subset = pneuma_subset(args, root_path)
     if not subset:
         raise ValueError("Specify --pneuma_subset for a Pneuma ZIP or a directory containing multiple subsets.")
     return read_pneuma(
         root_path, subset,
-        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else None,
+        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else anchor,
         history=getattr(args, 'pneuma_history', 0) if forecast else 0,
         channel=getattr(args, 'pneuma_channel', None) if forecast else None,
         normal_history=getattr(args, 'pneuma_normal_history', False),
@@ -1049,7 +1049,7 @@ class QARCompactAnomalyDataset(Dataset):
                 'QARCompactAnomalyDataset flag must be train/val/threshold/test, got {}'.format(flag))
 
         cache_path = str(root_path)
-        cache = _pneuma_input(args, root_path)
+        cache = _pneuma_input(args, root_path, anchor=getattr(args, 'pneuma_anomaly_anchor', None))
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
