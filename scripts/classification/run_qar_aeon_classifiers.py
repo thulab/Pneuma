@@ -31,6 +31,7 @@ from scripts.classification.run_qar_rocket_classifiers import (  # noqa: E402
     split_indices_by_flags,
     split_indices_per_class,
 )
+from data_provider.pneuma_tsfile import classification_protocol
 from utils.benchmark_metrics import precision_at_recall
 
 
@@ -150,7 +151,7 @@ def run_one(args: argparse.Namespace, dataset: str) -> dict:
         positive_scores=positive.astype(np.float32),
     )
     (result_dir / 'ranking_metrics.json').write_text(
-        json.dumps(precision_at_recall(y_test, positive), indent=2), encoding='utf-8')
+        json.dumps(precision_at_recall(y_test, positive, rule=classification_protocol(dataset)[1]), indent=2), encoding='utf-8')
     (result_dir / 'protocol.json').write_text(json.dumps({
         'seed': args.seed, 'split_boundary': args.split_boundary,
         'uses_split_flags': split_flags is not None,
@@ -165,7 +166,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--datasets", default=" ".join(DATASETS))
     parser.add_argument("--model", choices=["HIVE-COTE2", "InceptionTime"], required=True)
-    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--seed", type=int, default=2021)
     parser.add_argument('--split-boundary', choices=['rocket_float', 'legacy_float', 'integer', 'floor_sum'],
                         default=os.environ.get('QAR_SPLIT_BOUNDARY', 'rocket_float'))
     parser.add_argument("--contract-minutes", type=float, default=2.0)

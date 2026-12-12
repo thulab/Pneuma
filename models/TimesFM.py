@@ -1,10 +1,7 @@
 import torch
 from torch import nn
-from layers.Transformer_EncDec import Encoder, EncoderLayer
-from layers.SelfAttention_Family import FullAttention, AttentionLayer
-from layers.Embed import PatchEmbedding
-import timesfm
 import os
+import timesfm
 
 
 class Model(nn.Module):
@@ -15,10 +12,19 @@ class Model(nn.Module):
         """
         super().__init__()
 
-        model_path = os.environ.get('TIMESFM_MODEL_PATH', 'google/timesfm-2.5-200m-pytorch')
-        # Keep the installed upstream constructor defaults; older code passed
-        # the misspelled, unsupported keyword ``torch_complie``.
-        self.model = timesfm.TimesFM_2p5_200M_torch.from_pretrained(model_path)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model_path = os.environ.get("TIMESFM_MODEL_PATH", "google/timesfm-2.5-200m-pytorch")
+        self.model = timesfm.TimesFM_2p5_200M_torch._from_pretrained(
+            model_id=model_path,
+            revision=None,
+            cache_dir=None,
+            local_files_only=os.path.isdir(model_path),
+            token=None,
+            config=None,
+            torch_compile=False,
+        )
+        if hasattr(self.model, "to"):
+            self.model.to(device)
         self.model.compile(
             timesfm.ForecastConfig(
                 max_context=configs.seq_len,
@@ -36,15 +42,22 @@ class Model(nn.Module):
         self.pred_len = configs.pred_len
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
-        outputs = []
-        for i in range(x_enc.shape[-1]):
-            output, _ = self.model.forecast(
-                horizon=self.pred_len,
-                inputs=x_enc[:, :, i].cpu().numpy().tolist()
-            )
-            outputs.append(torch.Tensor(output).to(x_enc.device))
-        dec_out = torch.stack(outputs, dim=-1)
-        return dec_out
+        batch, context_len, channels = x_enc.shape
+        flat_inputs = (
+            x_enc.detach()
+            .float()
+            .permute(0, 2, 1)
+            .reshape(batch * channels, context_len)
+            .cpu()
+            .numpy()
+            .tolist()
+        )
+        output, _ = self.model.forecast(
+            horizon=self.pred_len,
+            inputs=flat_inputs,
+        )
+        output = torch.as_tensor(output, dtype=x_enc.dtype, device=x_enc.device)
+        return output.reshape(batch, channels, self.pred_len).permute(0, 2, 1)
 
     def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
         if self.task_name == 'zero_shot_forecast':

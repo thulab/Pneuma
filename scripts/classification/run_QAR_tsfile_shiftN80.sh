@@ -5,16 +5,13 @@ source scripts/reproduce/pneuma_input.sh
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-data}"
 DATASETS="${DATASETS:-320-DIFF 320-HPV 320-PRV 320-WEAV 320-LOW 321-DIFF 321-WEAV 787-CAC 777-PRSOV}"
-MODELS="${MODELS:-MambaSL VSFormer LITE TimesNet PatchTST DLinear iTransformer}"
+MODELS="${MODELS:-GatedTemporalCNN VSFormer LITE TimesNet PatchTST DLinear iTransformer}"
 RUN_TAG="${RUN_TAG:-qar_classification_shiftN80_$(date +%Y%m%d_%H%M%S)}"
-TRAIN_EPOCHS="${TRAIN_EPOCHS:-50}"
 SEED="${SEED:-2021}"
 ITR="${ITR:-1}"
-PATIENCE="${PATIENCE:-4}"
 CUDA_DEVICES="${CUDA_DEVICES:-0,1}"
 DEVICES="${DEVICES:-0,1}"
 USE_MULTI_GPU="${USE_MULTI_GPU:-0}"
-NUM_WORKERS="${NUM_WORKERS:-0}"
 SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-legacy_float}"
 SAVE_EPOCH_CHECKPOINTS="${SAVE_EPOCH_CHECKPOINTS:-0}"
 CLASS_WEIGHT="${CLASS_WEIGHT:-balanced}"
@@ -73,6 +70,19 @@ for dataset in ${DATASETS}; do
       TimesNet) default_batch=64 ;;
       *) default_batch=32 ;;
     esac
+    epochs=50
+    patience=4
+    workers=10
+    if [[ "${dataset}" == 321-WEAV ]]; then
+      epochs=40
+      patience=5
+      workers=4
+      case "${model}" in
+        PatchTST) default_batch=32 ;;
+        GatedTemporalCNN|MambaSL|VSFormer|LITE) default_batch=64 ;;
+        *) default_batch=96 ;;
+      esac
+    fi
     des="${RUN_TAG}_${dataset}_${model}"
     model_id="${dataset}_QAR_shiftN80"
     log_file="${LOG_DIR}/${dataset}_${model}.log"
@@ -92,7 +102,7 @@ for dataset in ${DATASETS}; do
       --seq_len "${SEQ_LEN}" \
       --e_layers "${E_LAYERS}" \
       --batch_size "${BATCH_SIZE:-${default_batch}}" \
-      --num_workers "${NUM_WORKERS}" \
+      --num_workers "${NUM_WORKERS:-${workers}}" \
       --d_model "${D_MODEL}" \
       --d_ff "${D_FF}" \
       --n_heads "${N_HEADS}" \
@@ -106,8 +116,8 @@ for dataset in ${DATASETS}; do
       --seed "${SEED}" \
       --itr "${ITR}" \
       --learning_rate 0.001 \
-      --train_epochs "${TRAIN_EPOCHS}" \
-      --patience "${PATIENCE}" \
+      --train_epochs "${TRAIN_EPOCHS:-${epochs}}" \
+      --patience "${PATIENCE:-${patience}}" \
       "${GPU_ARGS[@]}" \
       --checkpoints "${CHECKPOINTS}" \
       --save_epoch_checkpoints "${SAVE_EPOCH_CHECKPOINTS}" \

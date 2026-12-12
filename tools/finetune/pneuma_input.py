@@ -38,7 +38,7 @@ def load_finetune_data(args, causal=False):
         raise ValueError("TsFile input expects 80 × history + 60 context points and 20 targets")
     for anchor in args.anchors:
         data = read_pneuma(args.raw_root, args.dataset, anchor=anchor, history=(args.seq_len - 60) // 80,
-                           normalize=not causal, normal_history=args.normal_history)
+                           normalize=not causal, normal_only=True)
         x, labels = data["x"], data["labels"]
         if x.shape[1] < total:
             raise ValueError(f"{anchor}: window length {x.shape[1]} is shorter than {total}")

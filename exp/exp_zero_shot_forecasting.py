@@ -27,12 +27,7 @@ class Exp_Zero_Shot_Forecast(Exp_Basic):
         return model
 
     def _get_data(self, flag):
-        data_set, data_loader = data_provider(self.args, flag)
-        if self.args.data == 'QAR_forecast' and getattr(self.args, 'qar_forecast_normal_only', False):
-            data_set.samples = data_set.samples[data_set._all_labels[data_set.samples] == 0]
-            if len(data_set.samples) == 0:
-                raise ValueError('No normal target flights in the selected forecast split')
-        return data_set, data_loader
+        return data_provider(self.args, flag)
 
     def _select_optimizer(self):
         model_optim = optim.Adam(self.model.parameters(), lr=self.args.learning_rate)

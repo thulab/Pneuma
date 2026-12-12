@@ -25,6 +25,7 @@ if __name__ == '__main__':
     parser.add_argument('--data_path', type=str, default='ETTh1.csv', help='data file')
     parser.add_argument('--pneuma_subset', help='Pneuma subset in the TsFile directory or ZIP at --root_path')
     parser.add_argument('--pneuma_anchor', default='predict_2_3', help='Forecast phase transition')
+    parser.add_argument('--pneuma_anomaly_anchor', help='Use an 80-point phase-transition window for anomaly detection')
     parser.add_argument('--pneuma_history', type=int, default=0, help='Number of prior 80-point flight segments')
     parser.add_argument('--pneuma_channel', help='Univariate channel name or zero-based index')
     parser.add_argument('--pneuma_normal_history', action='store_true', help='Build histories using only normal flights')
@@ -36,7 +37,7 @@ if __name__ == '__main__':
     parser.add_argument('--qar_split_boundary', choices=['legacy_float', 'integer', 'floor_sum'], default='legacy_float',
                         help='floor_sum rounds train and validation counts separately, as in foundation forecasting')
     parser.add_argument('--qar_forecast_normal_only', action='store_true',
-                        help='Forecast normal target flights only. Use --pneuma_normal_history for normal-only histories.')
+                        help='Use normal target flights (always enabled for QAR_forecast).')
     parser.add_argument('--phase_a_shift', type=str, default='0',
                         help='段A(FLIGHT_PHASE 2->3)切换点偏移量, 仅 QAR_shift 生效。'
                              '整数(固定偏移, 如 -100/100) 或 "min,max"(随机区间, 如 "-100,100")')
@@ -66,6 +67,8 @@ if __name__ == '__main__':
                         help='percentile used when anomaly_threshold_source is train or val')
     parser.add_argument('--anomaly_level', type=str, default='point', choices=['point', 'window'],
                         help='evaluate anomaly detection at point level or compact-window/sample level')
+    parser.add_argument('--anomaly_recall_rule', choices=['first_crossing', 'best_precision'],
+                        default='first_crossing', help='Operating-point rule for flight-level P@R10')
     parser.add_argument('--anomaly_score_direction', type=str, default='auto', choices=['auto', 'high', 'low'],
                         help='whether high or low reconstruction error means anomaly; auto selects on validation labels only')
     parser.add_argument(
@@ -200,6 +203,9 @@ if __name__ == '__main__':
     parser.add_argument('--pos', type=int, choices=[0, 1], default=1, help='Positional Embedding. Set pos to 0 or 1')
 
     args = parser.parse_args()
+    if args.data == 'QAR_forecast':
+        args.qar_forecast_normal_only = True
+        args.pneuma_normal_history = args.pneuma_history > 0
     if args.data in {'QAR', 'QAR_shift', 'QAR_forecast', 'QAR_anomaly', 'QAR_forecast_anomaly'}:
         from data_provider.pneuma_files import pneuma_subset
         from data_provider.pneuma_tsfile import feature_names

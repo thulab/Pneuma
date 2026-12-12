@@ -55,7 +55,7 @@ fi
 
 failures=0
 for dataset in ${DATASETS}; do
-  pneuma_input "${dataset}" "${PYTHON_BIN}"
+  pneuma_input "${dataset}" "${PYTHON_BIN}" "${ANOMALY_ANCHOR:-}"
   enc_in="${feature_count}"
   seq_len="${SEQ_LEN}"
   if [[ "${seq_len}" == "auto" ]]; then seq_len="${flight_length}"; fi
@@ -102,6 +102,7 @@ for dataset in ${DATASETS}; do
       --anomaly_threshold_percentile "${THRESHOLD_PERCENTILE}" \
       --anomaly_score_direction "${SCORE_DIRECTION}" \
       --anomaly_level window \
+      --anomaly_recall_rule "${ANOMALY_RECALL_RULE:-first_crossing}" \
       > "${log_file}" 2>&1
     status=$?
     set -e

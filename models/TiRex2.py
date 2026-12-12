@@ -30,11 +30,24 @@ class Model(nn.Module):
         self.task_name = configs.task_name
         self.pred_len = int(configs.pred_len)
         model_path = os.environ.get("TIREX2_MODEL_PATH", "NX-AI/TiRex-2")
-        device = os.environ.get(
-            "TIREX2_DEVICE",
-            "cuda" if torch.cuda.is_available() else "cpu",
+        run_device = os.environ.get(
+            "TIREX2_RUN_DEVICE",
+            os.environ.get(
+                "TIREX2_DEVICE",
+                "cuda" if torch.cuda.is_available() else "cpu",
+            ),
         )
-        self.model = load_model(model_path, device=device)
+        # Select the PyTorch recurrent backend at construction, then move to the inference device.
+        init_device = os.environ.get(
+            "TIREX2_INIT_DEVICE",
+            "cpu" if run_device == "cuda" else run_device,
+        )
+        if run_device == "cuda":
+            torch.set_float32_matmul_precision("high")
+        self.model = load_model(model_path, device=init_device)
+        if run_device != init_device:
+            self.model.to(run_device)
+        self.run_device = run_device
 
     def forecast(self, x_enc):
         # B,L,C -> list[(C,L)].  TiRex-2 handles all QAR variables jointly.

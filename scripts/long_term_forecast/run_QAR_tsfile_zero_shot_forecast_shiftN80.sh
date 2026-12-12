@@ -16,7 +16,6 @@ HISTORY_COUNT="${HISTORY_COUNT:-5}"
 SEQ_LEN="${SEQ_LEN:-460}"
 LABEL_LEN="${LABEL_LEN:-20}"
 PRED_LEN="${PRED_LEN:-20}"
-BATCH_SIZE="${BATCH_SIZE:-8}"
 SEED="${SEED:-2021}"
 SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-floor_sum}"
 CUDA_DEVICES="${CUDA_DEVICES:-0}"
@@ -37,10 +36,6 @@ export CUDA_VISIBLE_DEVICES="${CUDA_DEVICES}"
 if ! command -v -- "${PYTHON}" >/dev/null 2>&1; then
   echo "Python executable not found: ${PYTHON}" >&2
   exit 1
-fi
-EXTRA_ARGS=()
-if [[ "${NORMAL_ONLY:-0}" == "1" ]]; then
-  EXTRA_ARGS+=(--qar_forecast_normal_only)
 fi
 
 mkdir -p "${LOG_DIR}"
@@ -65,6 +60,12 @@ for dataset in ${DATASETS}; do
   pneuma_input "${dataset}" "${PYTHON}"
 
   for model in ${MODELS}; do
+    case "${model}" in
+      TiRex2) default_batch=1 ;;
+      TimesFM) default_batch=64 ;;
+      Moirai|Toto) default_batch=4 ;;
+      *) default_batch=8 ;;
+    esac
     des="${RUN_TAG}_${dataset}_${model}"
     model_id="${dataset}_QAR_zero_shot_shiftN80"
     log_file="${LOG_DIR}/${dataset}_${model}.log"
@@ -91,7 +92,7 @@ for dataset in ${DATASETS}; do
       --c_out "${feature_count}" \
       --e_layers "${E_LAYERS}" \
       --d_layers "${D_LAYERS}" \
-      --batch_size "${BATCH_SIZE}" \
+      --batch_size "${BATCH_SIZE:-${default_batch}}" \
       --d_model "${D_MODEL}" \
       --n_heads "${N_HEADS}" \
       --d_ff "${D_FF}" \
@@ -99,7 +100,6 @@ for dataset in ${DATASETS}; do
       --des "${des}" \
       --itr 1 \
       --seed "${SEED}" \
-      "${EXTRA_ARGS[@]}" \
       --num_workers "${NUM_WORKERS}" \
       > "${log_file}" 2>&1
     status=$?

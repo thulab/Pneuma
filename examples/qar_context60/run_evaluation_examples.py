@@ -30,9 +30,9 @@ class ExampleData:
     subset: str
     max_per_class: int = 0
 
-    def read(self, anchor=None, history=0):
+    def read(self, anchor=None, history=0, *, normal_only=False):
         return read_pneuma(self.root, self.subset, anchor=anchor, history=history,
-                           max_per_class=self.max_per_class)
+                           max_per_class=self.max_per_class, normal_only=normal_only)
 
 
 MAIN_MODELS = ["NaiveLast", "LinearDrift"]
@@ -47,7 +47,7 @@ def read_int(cache: dict, name: str, default: int) -> int:
 
 
 def load_forecast_cache(data: ExampleData, anchor: str, history: int) -> tuple[np.ndarray, np.ndarray, int, int]:
-    cache = data.read(anchor, history)
+    cache = data.read(anchor, history, normal_only=True)
     x = np.asarray(cache["x"], dtype=np.float64)
     mask = np.asarray(cache["mask"], dtype=np.float64) if "mask" in cache else np.ones(x.shape[:2])
     seq_len = read_int(cache, "seq_len", x.shape[1] - 20)

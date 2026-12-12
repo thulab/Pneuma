@@ -286,7 +286,8 @@ class Exp_Classification(Exp_Basic):
                             logits=preds.detach().cpu().numpy(),
                             positive_scores=probs_np[:, 1] if self.args.num_class == 2 else np.array([]))
         if self.args.num_class == 2:
-            ranking = precision_at_recall(trues, probs_np[:, 1])
+            ranking = precision_at_recall(trues, probs_np[:, 1],
+                                          rule=getattr(test_data, 'ranking_rule', 'first_crossing'))
             with open(os.path.join(folder_path, 'ranking_metrics.json'), 'w', encoding='utf-8') as handle:
                 json.dump(ranking, handle, indent=2, allow_nan=False)
             print('P@R10 ranking metric: {}'.format(ranking))

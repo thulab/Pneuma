@@ -20,7 +20,6 @@ SEED="${SEED:-2021}"
 ITR="${ITR:-1}"
 SPLIT_BOUNDARY="${SPLIT_BOUNDARY:-legacy_float}"
 PATIENCE="${PATIENCE:-3}"
-BATCH_SIZE="${BATCH_SIZE:-256}"
 LEARNING_RATE="${LEARNING_RATE:-0.001}"
 
 CUDA_DEVICES="${CUDA_DEVICES:-0,1}"
@@ -69,9 +68,6 @@ echo "Logs: ${LOG_DIR}"
 echo "QAR_SPLIT_STRATEGY: ${QAR_SPLIT_STRATEGY}"
 
 GPU_ARGS=()
-if [[ "${NORMAL_ONLY:-0}" == "1" ]]; then
-  GPU_ARGS+=(--qar_forecast_normal_only)
-fi
 if [[ "${USE_MULTI_GPU}" != "0" ]]; then
   GPU_ARGS+=(--use_multi_gpu --devices "${DEVICES}")
 fi
@@ -79,6 +75,9 @@ fi
 failures=0
 for dataset in ${DATASETS}; do
   pneuma_input "${dataset}" "${PYTHON}"
+
+  default_batch=256
+  if [[ "${dataset}" == 321-WEAV ]]; then default_batch=96; fi
 
   for model in ${MODELS}; do
     des="${RUN_TAG}_${dataset}_${model}"
@@ -107,7 +106,7 @@ for dataset in ${DATASETS}; do
       --c_out "${feature_count}" \
       --e_layers "${E_LAYERS}" \
       --d_layers "${D_LAYERS}" \
-      --batch_size "${BATCH_SIZE}" \
+      --batch_size "${BATCH_SIZE:-${default_batch}}" \
       --d_model "${D_MODEL}" \
       --n_heads "${N_HEADS}" \
       --d_ff "${D_FF}" \

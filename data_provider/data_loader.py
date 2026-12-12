@@ -7,7 +7,7 @@ from sklearn.preprocessing import StandardScaler
 from utils.timefeatures import time_features
 from utils.qar_labels import CLASS_LABELS
 from data_provider.pneuma_files import pneuma_subset, qar_time_sort_key, qar_time_key_int
-from data_provider.pneuma_tsfile import read_pneuma
+from data_provider.pneuma_tsfile import classification_protocol, read_pneuma
 from data_provider.m4 import M4Dataset, M4Meta
 from data_provider.uea import subsample, interpolate_missing, Normalizer
 import warnings
@@ -854,18 +854,19 @@ class UEAloader(Dataset):
         return len(self.all_IDs)
 
 
-def _pneuma_input(args, root_path, forecast=False):
+def _pneuma_input(args, root_path, forecast=False, anchor=None, normal_only=False):
     subset = pneuma_subset(args, root_path)
     if not subset:
         raise ValueError("Specify --pneuma_subset for a Pneuma ZIP or a directory containing multiple subsets.")
     return read_pneuma(
         root_path, subset,
-        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else None,
+        anchor=getattr(args, 'pneuma_anchor', 'predict_2_3') if forecast else anchor,
         history=getattr(args, 'pneuma_history', 0) if forecast else 0,
         channel=getattr(args, 'pneuma_channel', None) if forecast else None,
         normal_history=getattr(args, 'pneuma_normal_history', False),
         max_per_class=getattr(args, 'pneuma_max_per_class', 0),
         selection=getattr(args, 'pneuma_selection', None),
+        normal_only=normal_only,
     )
 
 
@@ -957,7 +958,8 @@ class QARFlightDataset(Dataset):
         if not isinstance(self.shift_a, int) or self.shift_a not in (0, -80):
             raise ValueError('Pneuma TsFiles use the fixed phase anchors from the release. Use the default phase setting.')
 
-        batch = _pneuma_input(args, root_path)
+        anchor, self.ranking_rule = classification_protocol(pneuma_subset(args, root_path))
+        batch = _pneuma_input(args, root_path, anchor=anchor)
         self.args = args
         self.root_path = root_path
         self.flag = str(flag).upper()
@@ -1049,7 +1051,7 @@ class QARCompactAnomalyDataset(Dataset):
                 'QARCompactAnomalyDataset flag must be train/val/threshold/test, got {}'.format(flag))
 
         cache_path = str(root_path)
-        cache = _pneuma_input(args, root_path)
+        cache = _pneuma_input(args, root_path, anchor=getattr(args, 'pneuma_anomaly_anchor', None))
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))
@@ -1164,7 +1166,7 @@ class QARCompactForecastDataset(Dataset):
     """
     Forecasting adapter for QAR flight windows.
 
-    The reader returns one transition window per sample, optionally with flight history:
+    Each target flight and every flight in its optional history is normal:
         x:    (N, T, C)
         mask: (N, T)
 
@@ -1200,7 +1202,7 @@ class QARCompactForecastDataset(Dataset):
             raise ValueError('QARCompactForecastDataset flag must be train/val/test, got {}'.format(flag))
 
         cache_path = str(root_path)
-        cache = _pneuma_input(args, root_path, forecast=True)
+        cache = _pneuma_input(args, root_path, forecast=True, normal_only=True)
         x = np.asarray(cache['x'], dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected compact x with shape (N,T,C), got {}'.format(x.shape))

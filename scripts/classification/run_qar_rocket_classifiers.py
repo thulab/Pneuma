@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from data_provider.pneuma_tsfile import read_pneuma
+from data_provider.pneuma_tsfile import classification_protocol, read_pneuma
 from utils.engineering_metrics import binary_metrics_at_recall, binary_metrics_at_threshold
 from utils.benchmark_metrics import precision_at_recall
 
@@ -112,8 +112,9 @@ def split_indices_by_flags(split_flags: np.ndarray, flag: str, keys: np.ndarray)
     return selected_arr
 
 
-def load_cache(root: Path, dataset: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
-    cache = read_pneuma(root, dataset)
+def load_cache(root: Path, dataset: str, *, max_per_class=0, selection=None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
+    anchor, _ = classification_protocol(dataset)
+    cache = read_pneuma(root, dataset, anchor=anchor, max_per_class=max_per_class, selection=selection)
     x = cache["x"].astype(np.float32, copy=False)
     y = cache["labels"].astype(np.int64, copy=False)
     if "time_keys" in cache:
@@ -153,8 +154,10 @@ def run_one(
     random_state: int,
     max_train_samples: int | None = None,
     max_test_samples: int | None = None,
+    max_per_class: int = 0,
+    selection: Path | None = None,
 ) -> dict:
-    x, y, keys, split_flags, meta = load_cache(raw_root, dataset)
+    x, y, keys, split_flags, meta = load_cache(raw_root, dataset, max_per_class=max_per_class, selection=selection)
     if split_flags is not None:
         train_idx = split_indices_by_flags(split_flags, "TRAIN", keys)
         val_idx = split_indices_by_flags(split_flags, "VAL", keys)
@@ -217,7 +220,10 @@ def run_one(
     true_counts = np.bincount(y_test.astype(int), minlength=2).astype(int).tolist()
     pred_counts = np.bincount(pred.astype(int), minlength=2).astype(int).tolist()
 
+    _, rule = classification_protocol(dataset)
+    ranking = precision_at_recall(y_test, positive_scores, rule=rule)
     row = {
+        'precision_at_recall10': ranking['precision'],
         "dataset": dataset,
         "model": model,
         "acc": float(acc),
@@ -306,7 +312,6 @@ def run_one(
         labels=y_val.astype(np.int8),
         predictions=val_pred.astype(np.int8),
     )
-    ranking = precision_at_recall(y_test, positive_scores)
     (result_dir / 'ranking_metrics.json').write_text(
         json.dumps(ranking, indent=2), encoding='utf-8')
     (result_dir / 'protocol.json').write_text(json.dumps({
@@ -332,9 +337,11 @@ def main() -> None:
     parser.add_argument("--output_dir", type=Path, default=Path("experiment_artifacts/QAR_benchmark_matrix_20260714/rocket_classification"))
     parser.add_argument("--n_kernels", type=int, default=10000)
     parser.add_argument("--n_jobs", type=int, default=8)
-    parser.add_argument("--random_state", type=int, default=20260714)
+    parser.add_argument("--random_state", type=int, default=2021)
     parser.add_argument('--split-boundary', choices=['rocket_float', 'legacy_float', 'integer', 'floor_sum'],
                         default=os.environ.get('QAR_SPLIT_BOUNDARY', 'rocket_float'))
+    parser.add_argument("--max-per-class", type=int, default=0)
+    parser.add_argument("--selection", type=Path)
     parser.add_argument("--max_train_samples", type=int, default=0)
     parser.add_argument("--max_test_samples", type=int, default=0)
     args = parser.parse_args()
@@ -360,6 +367,8 @@ def main() -> None:
                         n_kernels=args.n_kernels,
                         n_jobs=args.n_jobs,
                         random_state=args.random_state,
+                        max_per_class=args.max_per_class,
+                        selection=args.selection,
                         max_train_samples=args.max_train_samples or None,
                         max_test_samples=args.max_test_samples or None,
                     )

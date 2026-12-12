@@ -1,4 +1,6 @@
 """Apache TsFile input for Pneuma experiments. Only selected windows stay in memory."""
+import csv
+import hashlib
 from contextlib import nullcontext
 from functools import lru_cache
 from io import BytesIO
@@ -35,6 +37,23 @@ _STANDARD_WINDOWS = ((0, 1, 30, 100), (1, 2, 30, 80), (2, 3, 30, 30), (4, 5, 30,
 _B787_WINDOWS = ((0, 1, 30, 100), (1, 2, 30, 80), (2, 3, 30, 80), (3, 4, 30, 80),
                  (4, 5, 100, 500), (5, 6, 200, 200), (8, 9, 200, 300), (9, 10, 200, 300),
                  (10, 11, 80, 80), (11, 12, 80, 80), (12, 13, 80, 60))
+
+
+def classification_protocol(subset):
+    """Return the flight window and ranking rule used by the classification benchmark."""
+    if subset == '321-WEAV':
+        return 'predict_2_3', 'best_precision'
+    return None, 'first_crossing'
+
+
+@lru_cache(maxsize=1)
+def _excluded_checksums():
+    """Identify records absent from the training cohort by released TsFile content."""
+    by_size = {}
+    with Path(__file__).with_name('flight_cohort_exclusions.csv').open(newline='') as handle:
+        for row in csv.DictReader(handle):
+            by_size.setdefault((row['subset'], int(row['bytes'])), set()).add(row['sha256'])
+    return by_size
 
 
 def feature_names(subset):
@@ -140,10 +159,16 @@ def _segments(root, subset, records, anchor, normalize):
     length = sum(pre+post for _, _, pre, post in windows)
     x = np.empty((len(records), length, len(features)), dtype=np.float32)
     accepted = []
+    excluded = _excluded_checksums()
     with (ZipFile(root) if root.is_file() else nullcontext(None)) as archive:
         for flight in records:
             try:
                 stream = BytesIO(archive.read(flight.location)) if archive else flight.location
+                checksums = excluded.get((subset, flight.revision[1]))
+                if checksums:
+                    content = stream.getbuffer() if archive else Path(stream).read_bytes()
+                    if hashlib.sha256(content).hexdigest() in checksums:
+                        continue
                 window = _flight_window(_read_measurements(stream, features), features, windows, normalize)
             except Exception as exc:
                 raise RuntimeError(f'Cannot read Apache TsFile {flight.source}: {exc}') from exc
@@ -189,16 +214,21 @@ def with_history(batch, count, normal_only=False):
 
 
 def read_pneuma(root, subset, *, anchor=None, history=0, channel=None, max_per_class=0,
-                normal_history=False, normalize=True, selection=None):
+                normal_history=False, normalize=True, selection=None, normal_only=False):
+    """Read flight windows, optionally restricting the source cohort to normal flights."""
     root = Path(root).resolve()
     if history < 0 or (history and anchor is None):
         raise ValueError('History requires a forecasting anchor and a nonnegative length')
     records = list_flights(root, subset, max_per_class)
     if selection is not None:
         records = select_flights(records, selection, subset)
+    if normal_only:
+        records = tuple(flight for flight in records if flight.label == CLASS_LABELS['normal'])
+        if not records:
+            raise ValueError(f'No normal flights selected for {subset} in {root}')
     batch = _segments(root, subset, records, anchor, normalize)
     if history:
-        batch = with_history(batch, history, normal_history)
+        batch = with_history(batch, history, normal_only or normal_history)
     return select_channel(batch, channel)
 
 
