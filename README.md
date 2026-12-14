@@ -7,7 +7,7 @@
   <a href="https://tsfile.apache.org/preview/"><img src="https://img.shields.io/badge/Apache_TsFile-Viewer-6C4AB6.svg" alt="Viewer"></a>
 </p>
 
-This is the official repository for our paper [Pneuma](https://arxiv.org/abs/2610.37563) (**KDD 2027, Datasets and Benchmarks Track**).
+🎉 Our paper [Pneuma](https://arxiv.org/abs/2610.37563) has been accepted to the **Dataset & Benchmark Track of KDD 2027**!
 
 ## 📄 Introduction
 
