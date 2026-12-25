@@ -35,6 +35,8 @@ Pneuma contains the following subsets, organized by aircraft type and fault scen
 | 787-CAC | B787 | Cabin air compressor fault |
 | 777-PRSOV | B777 | Pressure-regulating and shutoff valve fault |
 
+The [variable reference](VARIABLES.md) lists the TsFile field names, English and Chinese meanings, units, and data types for each subset.
+
 Each flight is stored in a binary Apache TsFile. All Pneuma experiments read these files directly, either inside the downloaded ZIP or in an extracted directory. An extracted release has the following layout.
 
 ```text
